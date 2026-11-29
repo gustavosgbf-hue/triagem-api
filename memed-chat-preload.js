@@ -189,6 +189,21 @@ function installMemedChatRoutes(app) {
       const safePrescriptionId = prescriptionId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
       if (!safePrescriptionId) return res.status(400).json({ ok: false, error: 'Identificador de prescrição inválido.' });
 
+      const arquivoNome = nomeDocumentoMedico();
+      const token = await tokenMemedMedico(req.medicoId);
+      // Do not trust the chat id supplied by the browser. Confirm the prescription
+      // recipient using Memed's authenticated response before downloading or attaching.
+      const identityResponse = await fetch(
+        `${MEMED_API_URL}/prescricoes/${encodeURIComponent(safePrescriptionId)}?token=${encodeURIComponent(token)}`,
+        { headers: { Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(10000) }
+      );
+      const identity = await identityResponse.json().catch(() => null);
+      const attrs = identity?.data?.attributes;
+      const patient = attrs?.paciente || attrs?.patient;
+      const externalId = patient?.idExterno || patient?.id_externo || patient?.external_id || patient?.externalId;
+      if (!identityResponse.ok || String(externalId || '') !== `paciente-${atendimentoId}`) {
+        return res.status(409).json({ ok: false, error: 'Vínculo do paciente não confirmado pela Memed. Anexe somente após conferir o destinatário.' });
+      }
       const { rows: existingRows } = await pool.query(
         `SELECT id,atendimento_id,autor,texto,arquivo_url,arquivo_tipo,arquivo_nome,criado_em
            FROM mensagens
@@ -205,8 +220,6 @@ function installMemedChatRoutes(app) {
         return res.json({ ok: true, reutilizado: true, mensagem: existingRows[0] });
       }
 
-      const arquivoNome = nomeDocumentoMedico();
-      const token = await tokenMemedMedico(req.medicoId);
       const remotePdfUrl = await urlPdfMemed(safePrescriptionId, token);
       const pdf = await baixarPdf(remotePdfUrl);
 
