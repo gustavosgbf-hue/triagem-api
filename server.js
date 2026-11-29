@@ -438,6 +438,58 @@ app.post("/api/tracking/app-store-click", rlAttribution, trackingTextBody, async
 });
 
 
+// Cliques dos 3 botões da página /links (bio do Instagram). Sem dados pessoais:
+// só um id aleatório da visita, o destino, UTMs e o referrer da página.
+const LINKS_CLICK_DESTINATIONS = new Set(["web", "ios", "android"]);
+
+app.post("/api/tracking/links-click", rlAttribution, trackingTextBody, async (req, res) => {
+  try {
+    const body = trackingBody(req.body);
+    const destination = limitarTexto(body.destination, 20);
+    if (!LINKS_CLICK_DESTINATIONS.has(destination)) {
+      return res.status(400).json({ ok: false, error: "destino_invalido" });
+    }
+    const attributionId = trackingId(body.attribution_id || body.cjaid);
+    if (!attributionId) return res.status(400).json({ ok: false, error: "attribution_id_invalido" });
+    const ads = normalizarAdsAttribution(body, req);
+    const capturedAt = trackingIsoDate(body.captured_at);
+    const eventKey = sha256Hex(JSON.stringify({
+      event: "links_hub_click",
+      attributionId,
+      destination,
+      capturedAt
+    }));
+    await adsAttributionSchemaReady;
+    await pool.query(
+      `INSERT INTO app_attribution_events (
+         event_key,event_name,attribution_id,metadata,captured_at
+       ) VALUES ($1,'links_hub_click',$2,$3::jsonb,COALESCE($4::timestamptz,NOW()))
+       ON CONFLICT (event_key) DO NOTHING`,
+      [
+        eventKey,
+        attributionId,
+        JSON.stringify({
+          destination,
+          placement: "links_hub",
+          landing_url: limitarTexto(body.landing_url, 700),
+          referrer: limitarTexto(body.referrer, 700),
+          fbclid: limitarTexto(body.fbclid, 300),
+          gclid: ads.gclid,
+          gbraid: ads.gbraid,
+          wbraid: ads.wbraid,
+          ...ads.utm
+        }),
+        capturedAt
+      ]
+    );
+    return res.json({ ok: true });
+  } catch (e) {
+    console.warn("[LINKS-CLICK] Falha ao registrar clique na /links:", e.message);
+    return res.status(400).json({ ok: false, error: "tracking_payload_invalido" });
+  }
+});
+
+
 const APP_TELEMETRY_EVENTS = new Set([
   "ios_first_open",
   "ios_login",
