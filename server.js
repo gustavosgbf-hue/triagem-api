@@ -10332,6 +10332,33 @@ app.get("/api/admin/atendimentos/auditoria", checkAdmin, async (req, res) => {
   }
 });
 
+app.get("/api/admin/atendimentos/manual/sugestoes", checkAdmin, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const { rows } = await pool.query(`
+      SELECT nome,tel,cpf,data_nascimento,email FROM (
+        SELECT DISTINCT ON (telefone_chave, identidade_chave)
+          nome,tel,cpf,data_nascimento,email,criado_em,id
+        FROM (
+          SELECT nome,tel,cpf,data_nascimento,email,criado_em,id,
+            RIGHT(regexp_replace(COALESCE(tel,''),'[^0-9]','','g'),11) AS telefone_chave,
+            COALESCE(NULLIF(regexp_replace(COALESCE(cpf,''),'[^0-9]','','g'),''),LOWER(TRIM(nome))) AS identidade_chave
+          FROM fila_atendimentos
+          WHERE criado_em >= NOW()-INTERVAL '30 days'
+            AND NULLIF(TRIM(nome),'') IS NOT NULL
+            AND LENGTH(regexp_replace(COALESCE(tel,''),'[^0-9]','','g')) BETWEEN 10 AND 13
+        ) recentes
+        ORDER BY telefone_chave,identidade_chave,criado_em DESC NULLS LAST,id DESC
+      ) distintos
+      ORDER BY criado_em DESC NULLS LAST,id DESC LIMIT 3
+    `);
+    return res.json({ok:true,pacientes:rows});
+  } catch(e) {
+    console.error("[ADMIN-MANUAL-SUGESTOES]", e.message);
+    return res.status(500).json({ok:false,error:"Não foi possível carregar sugestões."});
+  }
+});
+
 app.post("/api/admin/atendimentos/manual", checkAdmin, async (req, res) => {
   try {
     const nome = normalizarNomePaciente(req.body?.nome);
