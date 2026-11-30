@@ -26,7 +26,7 @@ import {
 import { registrarRotaGanhosMedico, GANHOS_INICIO_ISO } from "./medico-ganhos.js";
 import { calcularMargemConsulta, validarAcaoMargem, transactionIdMargem } from "./margem-consulta.js";
 import { ehTokenMedico, ehTokenPrescritor, criarVerificadorMedicoAtivo } from "./auth-tokens.js";
-import { criarAcessoAtendimento, exporChave, registrarNegado, lerLinkAssinado } from "./acesso-atendimento.js";
+import { criarAcessoAtendimento, exporChave, registrarNegado, lerLinkAssinado, gerarChave, hashChave } from "./acesso-atendimento.js";
 import {
   AGENDA_HORIZONTE_DIAS,
   AGENDA_TZ,
@@ -3080,7 +3080,8 @@ app.post("/api/medico/atendimento/:id/link-paciente", checkMedico, async (req,re
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ok:false,error:"Atendimento inválido"});
     const {rows} = await pool.query("SELECT id, medico_id, status, pagamento_status FROM fila_atendimentos WHERE id=$1", [id]);
     const at = rows[0];
-    if (!at || !medicoPodeEscreverNoAtendimento(req.medico,at)) return res.status(404).json({ok:false,error:"Atendimento não encontrado"});
+    const adminManual = at?.pagamento_status === "isento_admin" && String(req.medico?.email || "").trim().toLowerCase() === "gustavosgbf@gmail.com";
+    if (!at || !(adminManual || medicoPodeEscreverNoAtendimento(req.medico,at))) return res.status(404).json({ok:false,error:"Atendimento não encontrado"});
     if (at.status !== "assumido" || !["confirmado","isento_admin"].includes(at.pagamento_status)) return res.status(409).json({ok:false,error:"Atendimento não está ativo e liberado"});
     const chave = await acessoAtendimento.emitirChave(id);
     if (!chave) return res.status(503).json({ok:false,error:"Não foi possível gerar o acesso"});
@@ -10395,26 +10396,30 @@ app.post("/api/admin/atendimentos/manual", checkAdmin, async (req, res) => {
     }
     const medicoAdmin = admin.rows[0];
     const idade = calcularIdadePorNascimento(dataNascimento);
+    await acessoAtendimento.garantirSchema();
+    const chave = gerarChave();
     const result = await pool.query(
       `INSERT INTO fila_atendimentos
          (nome,tel,tel_documentos,cpf,email,data_nascimento,tipo,triagem,queixa,
-          idade,status,pagamento_status,pagamento_metodo,medico_id,medico_nome,assumido_em,solicita)
+          idade,status,pagamento_status,pagamento_metodo,medico_id,medico_nome,assumido_em,solicita,acesso_hashes)
        VALUES
          ($1,$2,$2,$3,$4,$5,$6,$7,$7,$8,'assumido','isento_admin','admin_manual',
-          $9,$10,NOW(),'Atendimento manual')
+          $9,$10,NOW(),'Atendimento manual',ARRAY[$11]::text[])
        RETURNING *`,
       [
         nome, tel, cpf || "", email, dataNascimento || "", tipo, motivo, idade,
-        medicoAdmin.id, medicoAdmin.nome_exibicao || medicoAdmin.nome
+        medicoAdmin.id, medicoAdmin.nome_exibicao || medicoAdmin.nome, hashChave(chave)
       ]
     );
     const atendimento = result.rows[0];
+    delete atendimento.acesso_hashes;
+    res.set("Cache-Control","no-store");
     const SITE_URL = process.env.SITE_URL || "https://consultaja24h.com.br";
     console.log(`[ADMIN-MANUAL] Atendimento #${atendimento.id} atribuído ao médico #${medicoAdmin.id}`);
     return res.json({
       ok: true,
       atendimento,
-      linkRetorno: `${SITE_URL}/triagem.html?consulta=${atendimento.id}`
+      linkRetorno: `${SITE_URL}/triagem.html?consulta=${atendimento.id}#k=${encodeURIComponent(chave)}`
     });
   } catch (e) {
     console.error("[ADMIN-MANUAL]", e.message);
