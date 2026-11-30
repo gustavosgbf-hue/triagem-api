@@ -9622,7 +9622,7 @@ app.post("/api/admin/medico/criar", checkAdmin, async (req, res) => {
 
 app.get("/api/admin/medicos", checkAdmin, async (req, res) => {
   try {
-    const result = await pool.query("SELECT id,nome,email,crm,uf,especialidade,cpf_medico,data_nascimento_medico,memed_external_id,status_online,ativo,created_at FROM medicos ORDER BY id DESC");
+    const result = await pool.query("SELECT id,nome,email,crm,uf,especialidade,cpf_medico,data_nascimento_medico,memed_external_id,status_online,ativo,status,created_at FROM medicos ORDER BY id DESC");
     return res.json({ ok: true, medicos: result.rows });
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
@@ -10352,14 +10352,19 @@ app.post("/api/admin/atendimentos/manual", checkAdmin, async (req, res) => {
       return res.status(400).json({ ok: false, error: "CPF inválido." });
     }
 
+    const medicoId = req.body?.medico_id;
+    if (medicoId != null && (!Number.isSafeInteger(Number(medicoId)) || Number(medicoId) <= 0)) {
+      return res.status(400).json({ ok: false, error: "Médico inválido." });
+    }
     const admin = await pool.query(
       `SELECT id,nome,nome_exibicao,email
          FROM medicos
-        WHERE LOWER(email)='gustavosgbf@gmail.com' AND ativo=true
-        LIMIT 1`
+        WHERE ativo=true AND status='aprovado'
+          AND (CASE WHEN $1::bigint IS NULL THEN LOWER(email)='gustavosgbf@gmail.com' ELSE id=$1 END)
+        LIMIT 1`, [medicoId == null ? null : Number(medicoId)]
     );
     if (admin.rowCount === 0) {
-      return res.status(409).json({ ok: false, error: "Médico administrador não encontrado ou inativo." });
+      return res.status(409).json({ ok: false, error: "Médico selecionado não encontrado, inativo ou não aprovado." });
     }
     const medicoAdmin = admin.rows[0];
     const idade = calcularIdadePorNascimento(dataNascimento);
@@ -10378,7 +10383,7 @@ app.post("/api/admin/atendimentos/manual", checkAdmin, async (req, res) => {
     );
     const atendimento = result.rows[0];
     const SITE_URL = process.env.SITE_URL || "https://consultaja24h.com.br";
-    console.log(`[ADMIN-MANUAL] Atendimento #${atendimento.id} criado por ${medicoAdmin.email}`);
+    console.log(`[ADMIN-MANUAL] Atendimento #${atendimento.id} atribuído ao médico #${medicoAdmin.id}`);
     return res.json({
       ok: true,
       atendimento,
