@@ -3,6 +3,7 @@ import pg from 'pg';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { createHash, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { OAuth2Client } from 'google-auth-library';
 
 const { Pool } = pg;
 const pool = new Pool({
@@ -326,9 +327,106 @@ async function ensurePatient({ phone, email, cpf, name }) {
   return inserted.rows[0];
 }
 
+
+// Login com Google: o Google prova a posse do e-mail, o mesmo que o código por e-mail prova hoje.
+const googleLoginClient = new OAuth2Client();
+function googleLoginAudiences() {
+  return String(process.env.GOOGLE_LOGIN_CLIENT_IDS || '')
+    .split(',').map(s => s.trim()).filter(Boolean);
+}
+
+async function verifyGoogleCredential(credential) {
+  const audience = googleLoginAudiences();
+  if (!audience.length) {
+    const error = new Error('Login com Google indisponível');
+    error.statusCode = 503;
+    throw error;
+  }
+  const ticket = await googleLoginClient.verifyIdToken({ idToken: String(credential || ''), audience });
+  const payload = ticket.getPayload() || {};
+  const email = normalizeEmail(payload.email);
+  if (!email || payload.email_verified !== true || !validEmail(email)) {
+    const error = new Error('Conta Google sem e-mail verificado');
+    error.statusCode = 401;
+    throw error;
+  }
+  return { email, name: String(payload.name || '').trim().slice(0, 120) };
+}
+
+async function findPatientByEmail(email) {
+  const result = await pool.query(
+    `SELECT id, nome, email, cpf, tel FROM pacientes WHERE LOWER(email)=LOWER($1) ORDER BY id DESC LIMIT 1`,
+    [email],
+  );
+  return result.rows[0] || null;
+}
+
+function issuePatientToken(patient) {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) throw new Error('JWT_SECRET não configurada');
+  return jwt.sign({ id: patient.id, tipo: 'paciente' }, secret, { expiresIn: '30d' });
+}
+
 function installMobileOtpRoutes(app) {
   if (app.locals.__mobileOtpInstalled) return;
   app.locals.__mobileOtpInstalled = true;
+
+  app.post('/api/paciente/google', otpWebCors, JSON_BODY, async (req, res) => {
+    try {
+      const google = await verifyGoogleCredential(req.body?.credential);
+
+      // 1) E-mail já cadastrado: entra direto.
+      const existing = await findPatientByEmail(google.email);
+      if (existing) {
+        return res.json({ ok: true, token: issuePatientToken(existing), paciente: existing });
+      }
+
+      // 2) Primeiro acesso com Google: vincula ao celular, com as mesmas regras do código por e-mail.
+      const phone = normalizePhone(req.body?.telefone);
+      if (phone.length < 10) {
+        return res.json({ ok: true, precisa_dados: true, precisa_cpf: false, email_mascarado: maskEmail(google.email) });
+      }
+      const byPhone = await findPatientByPhone(phone);
+      if (byPhone?.email && normalizeEmail(byPhone.email) !== google.email) {
+        return res.status(409).json({
+          ok: false,
+          error: 'Este celular já está ligado a outro e-mail. Entre pelo código enviado ao e-mail cadastrado.',
+        });
+      }
+      const hasHistory = await phoneHasHistory(phone);
+      const cpf = normalizeCpf(req.body?.cpf);
+      if (hasHistory && cpf.length !== 11) {
+        return res.json({ ok: true, precisa_dados: true, precisa_cpf: true, email_mascarado: maskEmail(google.email) });
+      }
+      if (hasHistory && !(await historyHasCpf(phone, cpf))) {
+        return res.status(403).json({ ok: false, error: 'O CPF não confere com os dados dos atendimentos vinculados a este celular.' });
+      }
+
+      const history = hasHistory ? await findHistoryIdentity(phone) : null;
+      let patient;
+      if (byPhone) {
+        await pool.query(`UPDATE pacientes SET email = COALESCE(NULLIF(email,''), $2) WHERE id=$1`, [byPhone.id, google.email]);
+        patient = (await pool.query(`SELECT id,nome,email,cpf,tel FROM pacientes WHERE id=$1`, [byPhone.id])).rows[0];
+      } else {
+        patient = await ensurePatient({
+          phone,
+          email: google.email,
+          cpf: cpf || normalizeCpf(history?.cpf),
+          name: history?.nome || google.name || 'Paciente',
+        });
+      }
+      return res.json({ ok: true, token: issuePatientToken(patient), paciente: patient });
+    } catch (error) {
+      const status = Number(error?.statusCode) || (/token|audience|signature|expired|jwt/i.test(String(error?.message)) ? 401 : 500);
+      if (status >= 500) console.error('[PACIENTE-GOOGLE]', error);
+      return res.status(status).json({
+        ok: false,
+        error: status === 401 ? 'Não foi possível confirmar sua conta Google. Tente novamente.'
+          : status === 503 ? error.message
+          : 'Não foi possível entrar agora. Tente novamente.',
+      });
+    }
+  });
 
   app.post('/api/paciente/otp/solicitar', otpWebCors, JSON_BODY, async (req, res) => {
     try {
