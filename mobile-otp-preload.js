@@ -370,6 +370,9 @@ function issuePatientToken(patient) {
 function installMobileOtpRoutes(app) {
   if (app.locals.__mobileOtpInstalled) return;
   app.locals.__mobileOtpInstalled = true;
+  // Rotas do paciente instaladas antes do CORS global respondiam sem Access-Control-Allow-Origin,
+  // e a área do paciente no site não conseguia ler histórico e documentos.
+  app.use('/api/paciente', otpWebCors);
 
   app.post('/api/paciente/google', otpWebCors, JSON_BODY, async (req, res) => {
     try {
