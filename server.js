@@ -10345,13 +10345,13 @@ app.get("/api/admin/atendimentos/manual/sugestoes", checkAdmin, async (req, res)
             RIGHT(regexp_replace(COALESCE(tel,''),'[^0-9]','','g'),11) AS telefone_chave,
             COALESCE(NULLIF(regexp_replace(COALESCE(cpf,''),'[^0-9]','','g'),''),LOWER(TRIM(nome))) AS identidade_chave
           FROM fila_atendimentos
-          WHERE criado_em >= NOW()-INTERVAL '30 days'
+          WHERE criado_em >= (date_trunc('day', NOW() AT TIME ZONE 'America/Fortaleza') AT TIME ZONE 'America/Fortaleza')
             AND NULLIF(TRIM(nome),'') IS NOT NULL
             AND LENGTH(regexp_replace(COALESCE(tel,''),'[^0-9]','','g')) BETWEEN 10 AND 13
         ) recentes
         ORDER BY telefone_chave,identidade_chave,criado_em DESC NULLS LAST,id DESC
       ) distintos
-      ORDER BY criado_em DESC NULLS LAST,id DESC LIMIT 3
+      ORDER BY criado_em DESC NULLS LAST,id DESC
     `);
     return res.json({ok:true,pacientes:rows});
   } catch(e) {
