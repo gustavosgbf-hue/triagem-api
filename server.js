@@ -3,6 +3,7 @@ import https from "https";
 import os from "os";
 import path from "path";
 import axios from "axios";
+import { registrarAsaAttribution } from "./ios-asa-attribution.js";
 import Stripe from "stripe";
 import express from "express";
 import cors from "cors";
@@ -539,6 +540,15 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
     console.warn("[APP-TELEMETRY] Falha ao registrar evento iOS:", e.message);
     return res.status(400).json({ ok: false, error: "tracking_payload_invalido" });
   }
+});
+
+registrarAsaAttribution(app, {
+  pool,
+  rateLimiter: rlAttribution,
+  trackingBody,
+  trackingId,
+  trackingIsoDate,
+  schemaReady: adsAttributionSchemaReady,
 });
 
 app.post("/api/tracking/app-install", rlAttribution, async (req, res) => {
