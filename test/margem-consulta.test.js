@@ -102,3 +102,17 @@ test("podeEnviarMargem: só margem completa e com clique Google", async () => {
   assert.equal(podeEnviarMargem({ margemCentavos: 2700, completo: false, pendencias: ["taxa_nao_configurada:pagbank_pix"] }, true).motivo, "margem_incompleta");
   assert.equal(podeEnviarMargem({ margemCentavos: null, completo: false, pendencias: ["medico_nao_identificado"] }, true).motivo, "margem_ausente");
 });
+
+test("margem gerencial: admin com repasse padrão, real preservado", () => {
+  const r = calcularMargemConsulta({ at: base, medico: { email: ADMIN, nome: "Gestor" }, adminEmail: ADMIN, taxas: comTaxas });
+  const padrao = valorPorAtendimentoCentavos("padrao");
+  assert.equal(r.repasseCentavos, 0);
+  assert.equal(r.repasseGerencialCentavos, padrao);
+  assert.equal(r.margemGerencialCentavos, r.margemCentavos - padrao);
+  const outro = calcularMargemConsulta({ at: base, medico: { email: "k@x.com", nome: "Kivia Souza" }, adminEmail: ADMIN, taxas: comTaxas });
+  assert.equal(outro.repasseGerencialCentavos, outro.repasseCentavos);
+  assert.equal(outro.margemGerencialCentavos, outro.margemCentavos);
+  const estorno = calcularMargemConsulta({ at: { ...base, reembolso_valor_centavos: 4990, reembolso_status: "concluido" }, medico: { email: ADMIN }, adminEmail: ADMIN, taxas: comTaxas });
+  assert.equal(estorno.repasseCentavos, 0);
+  assert.equal(estorno.repasseGerencialCentavos, 0);
+});

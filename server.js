@@ -1313,6 +1313,7 @@ async function garantirTabelaConsultaMargem() {
     versao_regra TEXT NOT NULL
   )`);
   await pool.query(`CREATE INDEX IF NOT EXISTS consulta_margem_pago_em_idx ON consulta_margem (pago_em)`);
+  await pool.query(`ALTER TABLE consulta_margem ADD COLUMN IF NOT EXISTS repasse_gerencial_centavos INTEGER, ADD COLUMN IF NOT EXISTS margem_gerencial_centavos INTEGER`);
   consultaMargemTabelaPronta = true;
 }
 
@@ -1378,8 +1379,9 @@ async function registrarMargemConsulta(atOuId, opts = {}) {
   await pool.query(
     `INSERT INTO consulta_margem (atendimento_id, calculado_em, encerrado_em, pago_em, medico_id, customer_type, origem,
         tem_click_google, gateway, metodo, bruto_centavos, reembolso_centavos, repasse_centavos, taxa_gateway_centavos,
-        imposto_centavos, contribuicao_centavos, margem_centavos, completo, pendencias, versao_regra)
-     VALUES ($1,NOW(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+        imposto_centavos, contribuicao_centavos, margem_centavos, completo, pendencias, versao_regra,
+        repasse_gerencial_centavos, margem_gerencial_centavos)
+     VALUES ($1,NOW(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
      ON CONFLICT (atendimento_id) DO UPDATE SET calculado_em=NOW(), encerrado_em=EXCLUDED.encerrado_em,
         pago_em=EXCLUDED.pago_em, medico_id=EXCLUDED.medico_id, customer_type=EXCLUDED.customer_type,
         origem=EXCLUDED.origem, tem_click_google=EXCLUDED.tem_click_google, gateway=EXCLUDED.gateway,
@@ -1387,12 +1389,13 @@ async function registrarMargemConsulta(atOuId, opts = {}) {
         repasse_centavos=EXCLUDED.repasse_centavos, taxa_gateway_centavos=EXCLUDED.taxa_gateway_centavos,
         imposto_centavos=EXCLUDED.imposto_centavos, contribuicao_centavos=EXCLUDED.contribuicao_centavos,
         margem_centavos=EXCLUDED.margem_centavos, completo=EXCLUDED.completo, pendencias=EXCLUDED.pendencias,
-        versao_regra=EXCLUDED.versao_regra`,
+        versao_regra=EXCLUDED.versao_regra, repasse_gerencial_centavos=EXCLUDED.repasse_gerencial_centavos,
+        margem_gerencial_centavos=EXCLUDED.margem_gerencial_centavos`,
     [id, at.encerrado_em || null, at.pagamento_confirmado_em || null, at.medico_id || null,
      at.customer_type || (at.cliente_novo === true ? "new" : at.cliente_novo === false ? "returning" : "unknown"),
      at.origem_plataforma || null, temClick, r.gateway, r.metodo, r.brutoCentavos, r.reembolsoCentavos,
      r.repasseCentavos, r.taxaGatewayCentavos, r.impostoCentavos, r.contribuicaoCentavos, r.margemCentavos,
-     r.completo, r.pendencias.join(",") || null, r.versaoRegra]
+     r.completo, r.pendencias.join(",") || null, r.versaoRegra, r.repasseGerencialCentavos, r.margemGerencialCentavos]
   );
   // Só envia margem completa (repasse, taxa e imposto por regra real) e com clique Google.
   const mudou = at.margem_anterior === null || Number(at.margem_anterior) !== r.margemCentavos;
@@ -3003,7 +3006,10 @@ app.get("/api/admin/margem/resumo", checkAdmin, async (req, res) => {
               SUM(imposto_centavos)::bigint AS impostos,
               SUM(contribuicao_centavos)::bigint AS contribuicao,
               SUM(margem_centavos)::bigint AS margem,
-              ROUND(AVG(margem_centavos))::int AS margem_media
+              ROUND(AVG(margem_centavos))::int AS margem_media,
+              SUM(repasse_gerencial_centavos)::bigint AS repasse_gerencial,
+              SUM(margem_gerencial_centavos)::bigint AS margem_gerencial,
+              ROUND(AVG(margem_gerencial_centavos))::int AS margem_media_gerencial
          FROM consulta_margem
         WHERE encerrado_em >= NOW() - ($1::int * INTERVAL '1 day')
         GROUP BY 1,2 ORDER BY 2,1`, [dias]);

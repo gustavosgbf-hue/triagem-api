@@ -60,7 +60,7 @@ export function periodoAnterior(de, dias) {
 function vazio() {
   return { gasto: 0, impressoes: 0, cliques: 0, pagamentos: 0, novos: 0, recorrentes: 0, bruto: 0, estornos: 0,
     repasse: 0, taxas: 0, impostos: 0, margem: 0, margem_apurada: 0, margem_pendente: 0, novos_que_voltaram: 0,
-    receita_retorno: 0 };
+    receita_retorno: 0, repasse_gerencial: 0, margem_gerencial: 0 };
 }
 const div = (a, b) => (b > 0 ? a / b : null);
 
@@ -72,6 +72,9 @@ function indicadores(c) {
     custo_por_pagamento: div(c.gasto, c.pagamentos),
     margem_media: div(c.margem, c.margem_apurada),
     resultado: c.margem - c.gasto,
+    // Resultado gerencial: consultas do administrador com repasse da faixa padrão.
+    resultado_gerencial: c.margem_gerencial - c.gasto,
+    margem_media_gerencial: div(c.margem_gerencial, c.margem_apurada),
     retorno_sobre_midia: c.gasto > 0 ? (c.margem - c.gasto) / c.gasto : null,
     taxa_recorrencia: div(c.recorrentes, c.pagamentos),
     retorno_novos: div(c.novos_que_voltaram, c.novos)
@@ -90,7 +93,7 @@ export function agregarFinanceiro({ pagamentos = [], gastos = [], retornos = new
   const diario = {};
   const pendencias = {};
   const garantir = k => (canais[k] ??= vazio());
-  const dia = d => (diario[d] ??= { dia: d, gasto: 0, gasto_por_canal: {}, pagamentos: 0, novos: 0, bruto: 0, margem: 0 });
+  const dia = d => (diario[d] ??= { dia: d, gasto: 0, gasto_por_canal: {}, pagamentos: 0, novos: 0, bruto: 0, margem: 0, margem_gerencial: 0 });
 
   for (const g of gastos) {
     const c = garantir(g.canal);
@@ -114,11 +117,12 @@ export function agregarFinanceiro({ pagamentos = [], gastos = [], retornos = new
       if (m.margemCentavos === null) c.margem_pendente++;
       else {
         c.margem_apurada++; c.margem += m.margemCentavos; c.repasse += m.repasseCentavos;
+        c.margem_gerencial += m.margemGerencialCentavos ?? m.margemCentavos; c.repasse_gerencial += m.repasseGerencialCentavos ?? m.repasseCentavos;
         c.taxas += m.taxaGatewayCentavos || 0; c.impostos += m.impostoCentavos || 0;
       }
     }
     d.pagamentos++; d.bruto += m.brutoCentavos; if (tipo === "new") d.novos++;
-    if (m.margemCentavos !== null) d.margem += m.margemCentavos;
+    if (m.margemCentavos !== null) { d.margem += m.margemCentavos; d.margem_gerencial += m.margemGerencialCentavos ?? m.margemCentavos; }
     for (const pend of m.pendencias) {
       const chave = pend.startsWith("repasse_sem_regra") ? "repasse_sem_regra" : pend;
       pendencias[chave] = (pendencias[chave] || 0) + 1;
