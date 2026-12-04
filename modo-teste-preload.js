@@ -7,7 +7,7 @@ import { criarModoTeste } from "./modo-teste.js";
 const { Pool } = pg;
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 3 });
 const modoTeste = criarModoTeste({ pool });
-modoTeste.garantirSchema().catch((e) => console.warn("[MODO-TESTE] Schema:", e.message));
+// Schema criado sob demanda (primeiro uso) para não disputar locks com o DDL de inicialização dos outros módulos.
 
 const originalInit = express.application.init;
 express.application.init = function modoTesteInit(...args) {
