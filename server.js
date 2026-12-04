@@ -24,7 +24,7 @@ import {
   validarDadosPrescritor,
 } from "./memed-utils.js";
 import { registrarRotaGanhosMedico, GANHOS_INICIO_ISO } from "./medico-ganhos.js";
-import { calcularMargemConsulta, validarAcaoMargem, transactionIdMargem } from "./margem-consulta.js";
+import { calcularMargemConsulta, validarAcaoMargem, transactionIdMargem, podeEnviarMargem } from "./margem-consulta.js";
 import { ehTokenMedico, ehTokenPrescritor, criarVerificadorMedicoAtivo } from "./auth-tokens.js";
 import { criarAcessoAtendimento, exporChave, registrarNegado, lerLinkAssinado, gerarChave, hashChave } from "./acesso-atendimento.js";
 import {
@@ -1341,7 +1341,10 @@ async function enviarMargemGoogleAds(at, margemCentavos) {
   const r = await enviarConversaoDataManagerGoogleAds(at, valor, "BRL", {
     conversionActionId: cfg.conversionActionId,
     transactionId: txId,
-    permitirZero: true
+    permitirZero: true,
+    // Política de dados do cliente do Google: compra de serviço médico não pode
+    // ir com e-mail/telefone. A margem segue só com gclid/gbraid/wbraid.
+    sendUserData: false
   });
   if (!r.ok) {
     await marcarGoogleAdsMargem(at.id, r.skipped === "no_match_data" ? "no_match_data" : "failed", {
@@ -1391,9 +1394,9 @@ async function registrarMargemConsulta(atOuId, opts = {}) {
      r.repasseCentavos, r.taxaGatewayCentavos, r.impostoCentavos, r.contribuicaoCentavos, r.margemCentavos,
      r.completo, r.pendencias.join(",") || null, r.versaoRegra]
   );
-  // Só envia margem calculada com regra real de repasse; sem clique Google não há o que atribuir.
+  // Só envia margem completa (repasse, taxa e imposto por regra real) e com clique Google.
   const mudou = at.margem_anterior === null || Number(at.margem_anterior) !== r.margemCentavos;
-  if (temClick && r.margemCentavos !== null && (mudou || opts.force) && !r.pendencias.some(p => p.startsWith("repasse") || p === "medico_nao_identificado" || p === "consulta_nao_encerrada")) {
+  if ((mudou || opts.force) && podeEnviarMargem(r, temClick).ok) {
     const envio = await enviarMargemGoogleAds(at, r.margemCentavos).catch(e => ({ ok: false, error: e.message }));
     return { ok: true, margem: r, envio };
   }
@@ -14173,7 +14176,7 @@ app.listen(PORT, '0.0.0.0', () => {
         const { rows } = await pool.query(`SELECT * FROM fila_atendimentos WHERE id=$1 LIMIT 1`, [dmTesteId]);
         const at = rows[0];
         if (!at) return console.warn("GOOGLE_DATA_MANAGER_STARTUP_VALIDATE_NOT_FOUND", { consultaId: String(dmTesteId) });
-        const r = await enviarConversaoDataManagerGoogleAds(at, Number(process.env.GOOGLE_ADS_CONVERSION_VALUE || "49.90") || 49.90, "BRL", { validateOnly: true, sendUserData: true });
+        const r = await enviarConversaoDataManagerGoogleAds(at, Number(process.env.GOOGLE_ADS_CONVERSION_VALUE || "49.90") || 49.90, "BRL", { validateOnly: true, sendUserData: false });
         console.log("GOOGLE_DATA_MANAGER_STARTUP_VALIDATE_RESULT", { consultaId: String(dmTesteId), ok: !!r?.ok, validated: !!r?.validated, skipped: r?.skipped || "", error: String(r?.error || "").slice(0,500), details: JSON.stringify(r?.response?.error?.details || r?.response?.fieldWarnings || []).slice(0,1800) });
       } catch (e) {
         console.warn("GOOGLE_DATA_MANAGER_STARTUP_VALIDATE_ERROR", { consultaId: String(dmTesteId), error: String(e?.message || e).slice(0,500) });

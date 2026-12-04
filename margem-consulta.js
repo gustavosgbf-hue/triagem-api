@@ -157,3 +157,13 @@ export function validarAcaoMargem(acaoMargemId, idsCompra = []) {
 export function transactionIdMargem(atendimentoId) {
   return `m-${atendimentoId}`;
 }
+
+// Decide se a margem pode ir ao Google Ads. Só margem completa (repasse, taxa do
+// meio de pagamento e imposto calculados por regra real) e só com clique Google.
+// Margem incompleta superestima o lucro: não é enviada, fica só no banco.
+export function podeEnviarMargem(r, temClick) {
+  if (!temClick) return { ok: false, motivo: "sem_click_google" };
+  if (!r || r.margemCentavos === null || r.margemCentavos === undefined) return { ok: false, motivo: "margem_ausente" };
+  if (!r.completo || (r.pendencias || []).length) return { ok: false, motivo: "margem_incompleta" };
+  return { ok: true };
+}
