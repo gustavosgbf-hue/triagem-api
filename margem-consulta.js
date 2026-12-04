@@ -10,7 +10,7 @@ import {
   percentualCentavosHalfUp
 } from "./medico-ganhos.js";
 
-export const MARGEM_VERSAO_REGRA = "2026-11-26.1";
+export const MARGEM_VERSAO_REGRA = "2026-12-04.1";
 
 // Motivos de inelegibilidade em que o médico de fato não recebe repasse.
 const MOTIVOS_SEM_REPASSE = new Set(["estorno", "pagamento_nao_confirmado", "sem_resposta", "cancelado", "status_nao_confirmado", "renovacao"]);
@@ -77,6 +77,10 @@ export function calcularMargemConsulta({ at, medico, adminEmail, taxas = lerTaxa
 
   // Repasse médico: regra vigente em medico-ganhos.js.
   let repasse = null;
+  // Repasse gerencial: igual ao real, exceto consultas do administrador, que
+  // recebem o repasse da faixa padrão (custo de oportunidade do médico).
+  // O real (recebido) continua em repasse/margem; o gerencial é só análise.
+  let repasseGerencial = null;
   const tipo = String(at?.tipo || "").trim().toLowerCase();
   if (tipo.startsWith("renovacao")) {
     repasse = 0;
@@ -86,6 +90,9 @@ export function calcularMargemConsulta({ at, medico, adminEmail, taxas = lerTaxa
     const faixa = classificarFaixaMedico(medico, adminEmail);
     if (faixa === "admin") {
       repasse = 0;
+      const { elegivel, motivo } = classificarAtendimentoGanhos(at);
+      if (elegivel) repasseGerencial = valorPorAtendimentoCentavos("padrao");
+      else if (MOTIVOS_SEM_REPASSE.has(motivo)) repasseGerencial = 0;
     } else {
       const encerrado = at?.encerrado_em ? new Date(at.encerrado_em) : null;
       const antesDaRegra = encerrado && encerrado < new Date(GANHOS_INICIO_ISO);
@@ -125,6 +132,8 @@ export function calcularMargemConsulta({ at, medico, adminEmail, taxas = lerTaxa
   const custoEnvio = tipo === "renovacao_fisica" && Number(at?.frete_valor) > 0 ? Math.round(Number(at.frete_valor) * 100) : 0;
   const contribuicao = repasse === null ? null : liquido - repasse - custoEnvio;
   const margem = contribuicao === null ? null : contribuicao - (taxaGateway ?? 0) - (imposto ?? 0);
+  if (repasseGerencial === null) repasseGerencial = repasse;
+  const margemGerencial = margem === null || repasseGerencial === null ? null : margem - (repasseGerencial - repasse);
 
   return {
     brutoCentavos: bruto,
@@ -136,6 +145,8 @@ export function calcularMargemConsulta({ at, medico, adminEmail, taxas = lerTaxa
     impostoCentavos: imposto,
     contribuicaoCentavos: contribuicao,
     margemCentavos: margem,
+    repasseGerencialCentavos: repasseGerencial,
+    margemGerencialCentavos: margemGerencial,
     gateway,
     metodo,
     completo: pendencias.length === 0,
@@ -156,4 +167,14 @@ export function validarAcaoMargem(acaoMargemId, idsCompra = []) {
 // Identificador próprio da margem: nunca coincide com o da compra (id puro).
 export function transactionIdMargem(atendimentoId) {
   return `m-${atendimentoId}`;
+}
+
+// Decide se a margem pode ir ao Google Ads. Só margem completa (repasse, taxa do
+// meio de pagamento e imposto calculados por regra real) e só com clique Google.
+// Margem incompleta superestima o lucro: não é enviada, fica só no banco.
+export function podeEnviarMargem(r, temClick) {
+  if (!temClick) return { ok: false, motivo: "sem_click_google" };
+  if (!r || r.margemCentavos === null || r.margemCentavos === undefined) return { ok: false, motivo: "margem_ausente" };
+  if (!r.completo || (r.pendencias || []).length) return { ok: false, motivo: "margem_incompleta" };
+  return { ok: true };
 }
