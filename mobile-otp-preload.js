@@ -11,6 +11,17 @@ const pool = new Pool({
   ssl: { rejectUnauthorized: false },
 });
 
+// Índices por celular normalizado: a busca de histórico no login fazia varredura completa da fila.
+(async () => {
+  for (const sql of [
+    `CREATE INDEX IF NOT EXISTS idx_fila_tel_norm ON fila_atendimentos ((RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)))`,
+    `CREATE INDEX IF NOT EXISTS idx_pacientes_tel_norm ON pacientes ((RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)))`,
+  ]) {
+    await pool.query(sql).catch((e) => console.warn('[OTP-INDICE]', e.message));
+  }
+})();
+
+
 const OTP_TTL_MINUTES = 5;
 const OTP_MAX_ATTEMPTS = 6;
 const OTP_MAX_SENDS_10_MIN = 4;
@@ -93,10 +104,10 @@ async function migrateLegacyReviewIdentity() {
   await pool.query(
     `UPDATE fila_atendimentos f
         SET tel=$2
-      WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11)=$1
+      WHERE RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11)=$1
         AND (
-          COALESCE(LOWER(to_jsonb(f)->>'pagamento_metodo'),'') IN ('beta_test','admin_manual')
-          OR LOWER(COALESCE(to_jsonb(f)->>'nome','')) IN ('review patient','app review patient')
+          COALESCE(LOWER(f.pagamento_metodo),'') IN ('beta_test','admin_manual')
+          OR LOWER(COALESCE(f.nome,'')) IN ('review patient','app review patient')
         )`,
     [LEGACY_APP_REVIEW_PHONE, APP_REVIEW_PHONE],
   ).catch((error) => console.warn('[PACIENTE-OTP] Falha ao migrar histórico antigo de review:', error.message));
@@ -165,21 +176,21 @@ async function findPatientByPhone(phone) {
 
 function linkableHistoryFilter(alias = 'f') {
   return `
-    AND COALESCE(LOWER(to_jsonb(${alias})->>'pagamento_metodo'),'') NOT IN ('beta_test','admin_manual')
-    AND COALESCE(LOWER(to_jsonb(${alias})->>'status'),'') NOT IN ('pagamento_pendente','triagem','cancelado','expirado','arquivado')
-    AND COALESCE(LOWER(to_jsonb(${alias})->>'pagamento_status'),'') <> 'pendente'
+    AND COALESCE(LOWER(${alias}.pagamento_metodo),'') NOT IN ('beta_test','admin_manual')
+    AND COALESCE(LOWER(${alias}.status),'') NOT IN ('pagamento_pendente','triagem','cancelado','expirado','arquivado')
+    AND COALESCE(LOWER(${alias}.pagamento_status),'') <> 'pendente'
   `;
 }
 
 async function findHistoryIdentity(phone) {
   const result = await pool.query(
     `SELECT
-       NULLIF(TRIM(COALESCE(to_jsonb(f)->>'nome','')), '') AS nome,
-       NULLIF(regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''), '\\D', '', 'g'), '') AS cpf
+       NULLIF(TRIM(COALESCE(f.nome,'')), '') AS nome,
+       NULLIF(regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g'), '') AS cpf
        FROM fila_atendimentos f
-      WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $1
+      WHERE RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $1
         ${linkableHistoryFilter('f')}
-      ORDER BY COALESCE(NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz, NOW()) DESC
+      ORDER BY COALESCE(NULLIF((f.criado_em)::text,'')::timestamptz, NOW()) DESC
       LIMIT 1`,
     [phone],
   );
@@ -191,11 +202,11 @@ async function historyHasCpf(phone, cpf) {
   const result = await pool.query(
     `SELECT 1
        FROM fila_atendimentos f
-      WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $1
+      WHERE RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $1
         ${linkableHistoryFilter('f')}
         AND (
-          regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''), '\\D', '', 'g') = $2
-          OR regexp_replace(COALESCE(to_jsonb(f)->>'pagador_cpf',''), '\\D', '', 'g') = $2
+          regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g') = $2
+          OR regexp_replace(COALESCE(f.pagador_cpf,''), '\\D', '', 'g') = $2
         )
       LIMIT 1`,
     [phone, cpf],
@@ -207,7 +218,7 @@ async function phoneHasHistory(phone) {
   const result = await pool.query(
     `SELECT 1
        FROM fila_atendimentos f
-      WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $1
+      WHERE RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $1
         ${linkableHistoryFilter('f')}
       LIMIT 1`,
     [phone],
@@ -260,9 +271,9 @@ async function createChallenge({ phone, email, cpf = '', name = '' }) {
     await pool.query(
       `UPDATE fila_atendimentos f
           SET status='arquivado'
-        WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11)=$1
-          AND COALESCE(to_jsonb(f)->>'pagamento_metodo','')='beta_test'
-          AND COALESCE(LOWER(to_jsonb(f)->>'status'),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')`,
+        WHERE RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11)=$1
+          AND COALESCE(f.pagamento_metodo,'')='beta_test'
+          AND COALESCE(LOWER(f.status),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')`,
       [APP_REVIEW_PHONE],
     ).catch(() => {});
     console.log('[PACIENTE-OTP] App Review account reset para uma sessão limpa.');

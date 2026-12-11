@@ -96,14 +96,14 @@ async function atendimentoAvaliavelDoPaciente(pacienteId, atendimentoId) {
     SELECT f.*
       FROM fila_atendimentos f
      WHERE f.id=$1
-       AND NULLIF(to_jsonb(f)->>'medico_id','') IS NOT NULL
-       AND COALESCE(LOWER(to_jsonb(f)->>'status'),'') IN ('encerrado','finalizado','finalizada','concluido','concluído','arquivado')
-       AND COALESCE(to_jsonb(f)->>'tipo','') NOT LIKE 'renovacao_%'
-       AND ((to_jsonb(f)->>'conta_paciente_id') = $4::text OR ((to_jsonb(f)->>'conta_paciente_id') IS NULL AND ((
-         regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''), '\\D', '', 'g') = $2
-         OR regexp_replace(COALESCE(to_jsonb(f)->>'pagador_cpf',''), '\\D', '', 'g') = $2
+       AND NULLIF((f.medico_id)::text,'') IS NOT NULL
+       AND COALESCE(LOWER(f.status),'') IN ('encerrado','finalizado','finalizada','concluido','concluído','arquivado')
+       AND COALESCE(f.tipo,'') NOT LIKE 'renovacao_%'
+       AND (((f.conta_paciente_id)::text) = $4::text OR (((f.conta_paciente_id)::text) IS NULL AND ((
+         regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g') = $2
+         OR regexp_replace(COALESCE(f.pagador_cpf,''), '\\D', '', 'g') = $2
        )
-       AND RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $3)))
+       AND RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $3)))
      LIMIT 1`, [atendimentoId, cpf, phone, pacienteId]);
   return rows[0] || null;
 }
@@ -180,21 +180,21 @@ function install(app) {
       const medicosQuery = await pool.query(`
         SELECT id,nome,email,crm
           FROM medicos
-         WHERE COALESCE(LOWER(to_jsonb(medicos)->>'ativo'),'true') <> 'false'
+         WHERE COALESCE(LOWER((medicos.ativo)::text),'true') <> 'false'
          ORDER BY nome ASC`);
 
       const resumoQuery = await pool.query(`
         WITH consultas AS (
           SELECT
-            NULLIF(to_jsonb(f)->>'medico_id','')::bigint AS medico_id,
+            NULLIF((f.medico_id)::text,'')::bigint AS medico_id,
             COUNT(*)::int AS consultas
           FROM fila_atendimentos f
-          WHERE NULLIF(to_jsonb(f)->>'medico_id','') IS NOT NULL
-            AND COALESCE(to_jsonb(f)->>'tipo','') NOT LIKE 'renovacao_%'
-            AND COALESCE(LOWER(to_jsonb(f)->>'status'),'') IN ('encerrado','finalizado','finalizada','concluido','concluído','arquivado')
-            AND ($1::timestamptz IS NULL OR COALESCE(NULLIF(to_jsonb(f)->>'encerrado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'finalizado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz) >= $1)
-            AND ($2::timestamptz IS NULL OR COALESCE(NULLIF(to_jsonb(f)->>'encerrado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'finalizado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz) <= $2)
-            AND ($3::bigint IS NULL OR NULLIF(to_jsonb(f)->>'medico_id','')::bigint=$3)
+          WHERE NULLIF((f.medico_id)::text,'') IS NOT NULL
+            AND COALESCE(f.tipo,'') NOT LIKE 'renovacao_%'
+            AND COALESCE(LOWER(f.status),'') IN ('encerrado','finalizado','finalizada','concluido','concluído','arquivado')
+            AND ($1::timestamptz IS NULL OR COALESCE(NULLIF((f.encerrado_em)::text,'')::timestamptz,NULLIF(NULL::text,'')::timestamptz,NULLIF((f.criado_em)::text,'')::timestamptz) >= $1)
+            AND ($2::timestamptz IS NULL OR COALESCE(NULLIF((f.encerrado_em)::text,'')::timestamptz,NULLIF(NULL::text,'')::timestamptz,NULLIF((f.criado_em)::text,'')::timestamptz) <= $2)
+            AND ($3::bigint IS NULL OR NULLIF((f.medico_id)::text,'')::bigint=$3)
           GROUP BY 1
         ), notas AS (
           SELECT medico_id,
@@ -224,14 +224,14 @@ function install(app) {
           FROM medicos m
           LEFT JOIN consultas c ON c.medico_id=m.id
           LEFT JOIN notas n ON n.medico_id=m.id
-         WHERE COALESCE(LOWER(to_jsonb(m)->>'ativo'),'true') <> 'false'
+         WHERE COALESCE(LOWER((m.ativo)::text),'true') <> 'false'
            AND ($3::bigint IS NULL OR m.id=$3)
          ORDER BY COALESCE(n.media,0) DESC, m.nome ASC`, params);
 
       const detalhesQuery = await pool.query(`
         SELECT a.id,a.atendimento_id,a.medico_id,m.nome AS medico_nome,
                f.nome AS paciente_nome,a.estrelas,a.comentario,a.criado_em,a.atualizado_em,
-               COALESCE(NULLIF(to_jsonb(f)->>'encerrado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'finalizado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz) AS atendimento_em
+               COALESCE(NULLIF((f.encerrado_em)::text,'')::timestamptz,NULLIF(NULL::text,'')::timestamptz,NULLIF((f.criado_em)::text,'')::timestamptz) AS atendimento_em
           FROM avaliacoes_medicos a
           JOIN medicos m ON m.id=a.medico_id
           JOIN fila_atendimentos f ON f.id=a.atendimento_id

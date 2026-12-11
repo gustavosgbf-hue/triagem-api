@@ -57,19 +57,19 @@ async function installRoutes(app){
 async function candidateRows(){
   const {rows}=await pool.query(`
     SELECT s.id,s.paciente_id,s.endpoint,s.p256dh,s.auth,s.ultimo_envio_em,p.tel,p.cpf,
-      (SELECT MAX(COALESCE(NULLIF(to_jsonb(f)->>'encerrado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'finalizado_em','')::timestamptz,NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz))
+      (SELECT MAX(COALESCE(NULLIF((f.encerrado_em)::text,'')::timestamptz,NULLIF(NULL::text,'')::timestamptz,NULLIF((f.criado_em)::text,'')::timestamptz))
          FROM fila_atendimentos f
-        WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''),'\\D','','g'),11)=RIGHT(regexp_replace(COALESCE(p.tel,''),'\\D','','g'),11)
-          AND (regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''),'\\D','','g')=regexp_replace(COALESCE(p.cpf,''),'\\D','','g') OR regexp_replace(COALESCE(to_jsonb(f)->>'pagador_cpf',''),'\\D','','g')=regexp_replace(COALESCE(p.cpf,''),'\\D','','g'))
-          AND COALESCE(LOWER(to_jsonb(f)->>'status'),'') NOT IN ('cancelado','expirado')) AS ultimo_atendimento
+        WHERE RIGHT(regexp_replace(COALESCE(f.tel,''),'\\D','','g'),11)=RIGHT(regexp_replace(COALESCE(p.tel,''),'\\D','','g'),11)
+          AND (regexp_replace(COALESCE(f.cpf,''),'\\D','','g')=regexp_replace(COALESCE(p.cpf,''),'\\D','','g') OR regexp_replace(COALESCE(f.pagador_cpf,''),'\\D','','g')=regexp_replace(COALESCE(p.cpf,''),'\\D','','g'))
+          AND COALESCE(LOWER(f.status),'') NOT IN ('cancelado','expirado')) AS ultimo_atendimento
       FROM paciente_retencao_push s JOIN pacientes p ON p.id=s.paciente_id
      WHERE s.opt_in=TRUE
        AND (s.ultimo_envio_em IS NULL OR s.ultimo_envio_em < NOW() - ($1 || ' days')::interval)
        AND NOT EXISTS (
          SELECT 1 FROM fila_atendimentos a
-          WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(a)->>'tel',''),'\\D','','g'),11)=RIGHT(regexp_replace(COALESCE(p.tel,''),'\\D','','g'),11)
-            AND COALESCE(LOWER(to_jsonb(a)->>'status'),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')
-            AND NULLIF(to_jsonb(a)->>'encerrado_em','') IS NULL)
+          WHERE RIGHT(regexp_replace(COALESCE(a.tel,''),'\\D','','g'),11)=RIGHT(regexp_replace(COALESCE(p.tel,''),'\\D','','g'),11)
+            AND COALESCE(LOWER(a.status),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')
+            AND NULLIF((a.encerrado_em)::text,'') IS NULL)
      LIMIT 60
   `,[REPEAT_DAYS]);
   return rows.filter(r=>r.ultimo_atendimento && new Date(r.ultimo_atendimento).getTime() <= Date.now()-AFTER_DAYS*86400000);
