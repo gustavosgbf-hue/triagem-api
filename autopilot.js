@@ -5,6 +5,7 @@
 import { apurarPeriodo } from "./financeiro-marketing.js";
 import { calcularMargemConsulta } from "./margem-consulta.js";
 import { calcularCoortes, valorFuturoPorNovo } from "./coortes.js";
+import { REGUA_CAC, avaliarRegua } from "./cac-regua.js";
 
 export const TIPOS_PERMITIDOS = Object.freeze(["orcamento", "tcpa", "palavra_status"]);
 const FUSO = "America/Fortaleza";
@@ -516,6 +517,54 @@ export function registrarRotasAutopilot(app, { pool, checkAdmin, tokens, adminEm
       return res.json({ ok: true, atualizado_em: snap?.recebido_em || null, dias: lista,
         marcos: [...marcosGoogle, ...manuais.map(m => ({ dia: m.dia, tipo: m.descricao, fonte: "manual" }))].sort((a, b) => String(a.dia).localeCompare(String(b.dia))),
         observacao: "Parcela de impressões e conversões do Google consolidam com até 3 dias de atraso. Pagamentos reais são do nosso banco, sem atraso." });
+    } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
+  });
+
+  // Régua de CAC (somente leitura): gasto do Google na janela / pacientes novos com clique do Google.
+  // Paciente novo = primeiro pagamento da vida por CPF ou celular. Não altera orçamento nem lances.
+  app.get("/api/admin/autopilot/cac", checkAdmin, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      await garantir();
+      const { rows: [snap] } = await pool.query(`SELECT recebido_em, dados FROM autopilot_snapshots WHERE plataforma='google_ads' ORDER BY id DESC LIMIT 1`);
+      const d = snap?.dados || {};
+      const campanhas = new Set((d.travas?.campanhas || []).map(String));
+      const gastoDia = {};
+      for (const l of d.leilao_diario || []) {
+        if (campanhas.size && !campanhas.has(String(l.campanha_id))) continue;
+        gastoDia[l.dia] = (gastoDia[l.dia] || 0) + (Number(l.custo) || 0);
+      }
+      const J = REGUA_CAC.janela_dias, ate = menosDias(diaIso(), 1);
+      const janelas = [
+        { de: menosDias(ate, J - 1), ate },
+        { de: menosDias(ate, 2 * J - 1), ate: menosDias(ate, J) },
+      ];
+      const { rows } = await pool.query(
+        `WITH pagos AS (
+           SELECT id, NULLIF(regexp_replace(COALESCE(cpf,''),'\\D','','g'),'') cpf,
+                  RIGHT(regexp_replace(COALESCE(tel,''),'\\D','','g'),11) tel,
+                  COALESCE(NULLIF(ads_gclid,''),NULLIF(ads_gbraid,''),NULLIF(ads_wbraid,'')) IS NOT NULL google,
+                  pagamento_confirmado_em t
+             FROM fila_atendimentos
+            WHERE pagamento_confirmado_em IS NOT NULL
+              AND COALESCE(pagamento_metodo,'') NOT IN ('beta_test','admin_manual')
+         )
+         SELECT to_char((p.t AT TIME ZONE '${FUSO}')::date,'YYYY-MM-DD') dia, COUNT(*)::int novos_google
+           FROM pagos p
+          WHERE p.google
+            AND (p.t AT TIME ZONE '${FUSO}')::date BETWEEN $1::date AND $2::date
+            AND NOT EXISTS (SELECT 1 FROM pagos q WHERE q.t < p.t
+                  AND ((p.cpf IS NOT NULL AND q.cpf = p.cpf) OR (length(p.tel) >= 10 AND q.tel = p.tel)))
+          GROUP BY 1`,
+        [janelas[1].de, janelas[0].ate]
+      );
+      const novosDia = Object.fromEntries(rows.map(r => [r.dia, r.novos_google]));
+      const somar = (obj, j) => Object.entries(obj).filter(([k]) => k >= j.de && k <= j.ate).reduce((a, [, v]) => a + v, 0);
+      const diasComGasto = j => Object.keys(gastoDia).filter(k => k >= j.de && k <= j.ate).length;
+      const montar = j => ({ de: j.de, ate: j.ate, gasto: Math.round(somar(gastoDia, j) * 100) / 100, novos: somar(novosDia, j), dias_com_gasto: diasComGasto(j) });
+      const r = avaliarRegua(montar(janelas[0]), montar(janelas[1]));
+      return res.json({ ok: true, regua: REGUA_CAC, ...r, atualizado_em: snap?.recebido_em || null,
+        observacao: "Informativo. CAC = gasto total da janela / pacientes novos do Google na janela. A faixa só é considerada confirmada quando as duas últimas janelas de 7 dias coincidem. Nenhuma alteração automática de orçamento ou CPA." });
     } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
   });
 
