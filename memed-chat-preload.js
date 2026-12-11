@@ -89,7 +89,7 @@ async function tokenMemedMedico(medicoId) {
     `SELECT id, memed_external_id
        FROM medicos
       WHERE id=$1
-        AND COALESCE(to_jsonb(medicos)->>'ativo','true') <> 'false'
+        AND COALESCE((medicos.ativo)::text,'true') <> 'false'
       LIMIT 1`,
     [medicoId],
   );

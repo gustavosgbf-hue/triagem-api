@@ -60,11 +60,11 @@ async function atendimentoDoPaciente(pacienteId, atendimentoId) {
     `SELECT f.*
        FROM fila_atendimentos f
       WHERE f.id=$1
-        AND ((to_jsonb(f)->>'conta_paciente_id') = $4::text OR ((to_jsonb(f)->>'conta_paciente_id') IS NULL AND ((
-          regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''), '\\D', '', 'g') = $2
-          OR regexp_replace(COALESCE(to_jsonb(f)->>'pagador_cpf',''), '\\D', '', 'g') = $2
+        AND (((f.conta_paciente_id)::text) = $4::text OR (((f.conta_paciente_id)::text) IS NULL AND ((
+          regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g') = $2
+          OR regexp_replace(COALESCE(f.pagador_cpf,''), '\\D', '', 'g') = $2
         )
-        AND RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $3)))
+        AND RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $3)))
       LIMIT 1`,
     [atendimentoId, cpf, phone, pacienteId],
   );
@@ -96,26 +96,26 @@ function installPatientHistoryRoutes(app) {
 
       const result = await pool.query(
         `SELECT
-           (to_jsonb(f)->>'id')::int AS id,
-           NULLIF(TRIM(COALESCE(to_jsonb(f)->>'medico_nome','')), '') AS profissional_nome,
-           NULLIF(TRIM(COALESCE(to_jsonb(f)->>'tipo','')), '') AS tipo,
-           NULLIF(TRIM(COALESCE(to_jsonb(f)->>'status','')), '') AS status,
-           NULLIF(TRIM(COALESCE(to_jsonb(f)->>'triagem','')), '') AS resumo,
+           ((f.id)::text)::int AS id,
+           NULLIF(TRIM(COALESCE(f.medico_nome,'')), '') AS profissional_nome,
+           NULLIF(TRIM(COALESCE(f.tipo,'')), '') AS tipo,
+           NULLIF(TRIM(COALESCE(f.status,'')), '') AS status,
+           NULLIF(TRIM(COALESCE(f.triagem,'')), '') AS resumo,
            COALESCE(
-             NULLIF(to_jsonb(f)->>'finalizado_em','')::timestamptz,
-             NULLIF(to_jsonb(f)->>'encerrado_em','')::timestamptz,
-             NULLIF(to_jsonb(f)->>'assumido_em','')::timestamptz,
-             NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz,
+             NULLIF(NULL::text,'')::timestamptz,
+             NULLIF((f.encerrado_em)::text,'')::timestamptz,
+             NULLIF((f.assumido_em)::text,'')::timestamptz,
+             NULLIF((f.criado_em)::text,'')::timestamptz,
              NOW()
            ) AS data_atendimento
          FROM fila_atendimentos f
-        WHERE ((to_jsonb(f)->>'conta_paciente_id') = $3::text OR ((to_jsonb(f)->>'conta_paciente_id') IS NULL AND (RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $1
+        WHERE (((f.conta_paciente_id)::text) = $3::text OR (((f.conta_paciente_id)::text) IS NULL AND (RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $1
           AND (
             $2 = '' OR
-            regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''), '\\D', '', 'g') = $2 OR
-            regexp_replace(COALESCE(to_jsonb(f)->>'pagador_cpf',''), '\\D', '', 'g') = $2
+            regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g') = $2 OR
+            regexp_replace(COALESCE(f.pagador_cpf,''), '\\D', '', 'g') = $2
           ))))
-          AND COALESCE(to_jsonb(f)->>'status','') NOT IN ('cancelado','expirado')
+          AND COALESCE(f.status,'') NOT IN ('cancelado','expirado')
         ORDER BY data_atendimento DESC
         LIMIT 50`,
         [phone, cpf, req.pacienteId],
@@ -157,25 +157,25 @@ function installPatientHistoryRoutes(app) {
            m.arquivo_tipo,
            m.arquivo_nome,
            m.criado_em,
-           NULLIF(TRIM(COALESCE(to_jsonb(f)->>'medico_nome','')), '') AS profissional_nome,
+           NULLIF(TRIM(COALESCE(f.medico_nome,'')), '') AS profissional_nome,
            COALESCE(
-             NULLIF(to_jsonb(f)->>'finalizado_em','')::timestamptz,
-             NULLIF(to_jsonb(f)->>'encerrado_em','')::timestamptz,
-             NULLIF(to_jsonb(f)->>'assumido_em','')::timestamptz,
-             NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz,
+             NULLIF(NULL::text,'')::timestamptz,
+             NULLIF((f.encerrado_em)::text,'')::timestamptz,
+             NULLIF((f.assumido_em)::text,'')::timestamptz,
+             NULLIF((f.criado_em)::text,'')::timestamptz,
              m.criado_em
            ) AS data_atendimento
          FROM mensagens m
          JOIN fila_atendimentos f ON f.id = m.atendimento_id
         WHERE m.arquivo_url IS NOT NULL
           AND LOWER(COALESCE(m.arquivo_tipo,'')) = 'pdf'
-          AND ((to_jsonb(f)->>'conta_paciente_id') = $3::text OR ((to_jsonb(f)->>'conta_paciente_id') IS NULL AND (RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $1
+          AND (((f.conta_paciente_id)::text) = $3::text OR (((f.conta_paciente_id)::text) IS NULL AND (RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $1
           AND (
             $2 = '' OR
-            regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''), '\\D', '', 'g') = $2 OR
-            regexp_replace(COALESCE(to_jsonb(f)->>'pagador_cpf',''), '\\D', '', 'g') = $2
+            regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g') = $2 OR
+            regexp_replace(COALESCE(f.pagador_cpf,''), '\\D', '', 'g') = $2
           ))))
-          AND COALESCE(to_jsonb(f)->>'status','') NOT IN ('cancelado','expirado')
+          AND COALESCE(f.status,'') NOT IN ('cancelado','expirado')
         ORDER BY m.criado_em DESC, m.id DESC
         LIMIT 100`,
         [phone, cpf, req.pacienteId],
@@ -214,43 +214,43 @@ function installPatientHistoryRoutes(app) {
       const isBeta = phone === BETA_TEST_PHONE;
       const result = await pool.query(
         `SELECT
-           (to_jsonb(f)->>'id')::int AS id,
-           NULLIF(to_jsonb(f)->>'nome','') AS nome,
-           NULLIF(to_jsonb(f)->>'cpf','') AS cpf,
-           NULLIF(to_jsonb(f)->>'tel','') AS tel,
-           NULLIF(to_jsonb(f)->>'email','') AS email,
-           NULLIF(to_jsonb(f)->>'data_nascimento','') AS data_nascimento,
-           NULLIF(to_jsonb(f)->>'tipo','') AS tipo,
-           NULLIF(to_jsonb(f)->>'status','') AS status,
-           NULLIF(to_jsonb(f)->>'pagamento_status','') AS pagamento_status,
-           NULLIF(to_jsonb(f)->>'pagamento_metodo','') AS pagamento_metodo,
-           NULLIF(to_jsonb(f)->>'pagamento_confirmado_em','')::timestamptz AS pagamento_confirmado_em,
-           NULLIF(to_jsonb(f)->>'pagbank_order_id','') AS pagbank_order_id,
-           NULLIF(to_jsonb(f)->>'pagbank_qr_text','') AS pagbank_qr_text,
-           NULLIF(to_jsonb(f)->>'pagbank_qr_expira_em','')::timestamptz AS pagbank_qr_expira_em,
-           NULLIF(to_jsonb(f)->>'efi_charge_id','') AS efi_charge_id,
-           NULLIF(to_jsonb(f)->>'triagem','') AS triagem,
-           NULLIF(to_jsonb(f)->>'queixa','') AS queixa,
-           COALESCE((to_jsonb(f)->>'atendimento_para_terceiro')::boolean, false) AS atendimento_para_terceiro,
-           NULLIF(to_jsonb(f)->>'pagador_cpf','') AS pagador_cpf,
-           NULLIF(to_jsonb(f)->>'medico_id','')::int AS medico_id,
-           NULLIF(to_jsonb(f)->>'medico_nome','') AS medico_nome,
-           NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz AS criado_em
+           ((f.id)::text)::int AS id,
+           NULLIF(f.nome,'') AS nome,
+           NULLIF(f.cpf,'') AS cpf,
+           NULLIF(f.tel,'') AS tel,
+           NULLIF(f.email,'') AS email,
+           NULLIF(f.data_nascimento,'') AS data_nascimento,
+           NULLIF(f.tipo,'') AS tipo,
+           NULLIF(f.status,'') AS status,
+           NULLIF(f.pagamento_status,'') AS pagamento_status,
+           NULLIF(f.pagamento_metodo,'') AS pagamento_metodo,
+           NULLIF((f.pagamento_confirmado_em)::text,'')::timestamptz AS pagamento_confirmado_em,
+           NULLIF(f.pagbank_order_id,'') AS pagbank_order_id,
+           NULLIF(f.pagbank_qr_text,'') AS pagbank_qr_text,
+           NULLIF((f.pagbank_qr_expira_em)::text,'')::timestamptz AS pagbank_qr_expira_em,
+           NULLIF(f.efi_charge_id,'') AS efi_charge_id,
+           NULLIF(f.triagem,'') AS triagem,
+           NULLIF(f.queixa,'') AS queixa,
+           COALESCE(((f.atendimento_para_terceiro)::text)::boolean, false) AS atendimento_para_terceiro,
+           NULLIF(f.pagador_cpf,'') AS pagador_cpf,
+           NULLIF((f.medico_id)::text,'')::int AS medico_id,
+           NULLIF(f.medico_nome,'') AS medico_nome,
+           NULLIF((f.criado_em)::text,'')::timestamptz AS criado_em
          FROM fila_atendimentos f
         WHERE (
-          COALESCE(LOWER(to_jsonb(f)->>'pagamento_status'),'') IN ('confirmado','isento_admin')
-          OR NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz >= NOW() - INTERVAL '12 hours'
+          COALESCE(LOWER(f.pagamento_status),'') IN ('confirmado','isento_admin')
+          OR NULLIF((f.criado_em)::text,'')::timestamptz >= NOW() - INTERVAL '12 hours'
         )
-          AND COALESCE(LOWER(to_jsonb(f)->>'status'),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')
-          AND NULLIF(to_jsonb(f)->>'encerrado_em','') IS NULL
-          AND NULLIF(to_jsonb(f)->>'finalizado_em','') IS NULL
-          AND ($3::boolean = false OR COALESCE(to_jsonb(f)->>'pagamento_metodo','') = 'beta_test')
-          AND ((to_jsonb(f)->>'conta_paciente_id') = $4::text OR ((to_jsonb(f)->>'conta_paciente_id') IS NULL AND ((
-            regexp_replace(COALESCE(to_jsonb(f)->>'cpf',''), '\\D', '', 'g') = $1
-            OR regexp_replace(COALESCE(to_jsonb(f)->>'pagador_cpf',''), '\\D', '', 'g') = $1
+          AND COALESCE(LOWER(f.status),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')
+          AND NULLIF((f.encerrado_em)::text,'') IS NULL
+          AND NULLIF(NULL::text,'') IS NULL
+          AND ($3::boolean = false OR COALESCE(f.pagamento_metodo,'') = 'beta_test')
+          AND (((f.conta_paciente_id)::text) = $4::text OR (((f.conta_paciente_id)::text) IS NULL AND ((
+            regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g') = $1
+            OR regexp_replace(COALESCE(f.pagador_cpf,''), '\\D', '', 'g') = $1
           )
-          AND RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11) = $2)))
-        ORDER BY NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz DESC NULLS LAST
+          AND RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11) = $2)))
+        ORDER BY NULLIF((f.criado_em)::text,'')::timestamptz DESC NULLS LAST
         LIMIT 1`,
         [cpf, phone, isBeta, req.pacienteId],
       );

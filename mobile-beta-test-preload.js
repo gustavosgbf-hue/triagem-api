@@ -102,12 +102,12 @@ async function atendimentoBetaAtivo(phone) {
   const { rows } = await pool.query(
     `SELECT *
        FROM fila_atendimentos f
-      WHERE RIGHT(regexp_replace(COALESCE(to_jsonb(f)->>'tel',''), '\\D', '', 'g'), 11)=$1
-        AND COALESCE(to_jsonb(f)->>'pagamento_metodo','')='beta_test'
-        AND COALESCE(to_jsonb(f)->>'status','') NOT IN ('encerrado','finalizado','concluido','concluído','cancelado','expirado','arquivado')
-        AND NULLIF(to_jsonb(f)->>'encerrado_em','') IS NULL
-        AND NULLIF(to_jsonb(f)->>'finalizado_em','') IS NULL
-      ORDER BY NULLIF(to_jsonb(f)->>'criado_em','')::timestamptz DESC NULLS LAST
+      WHERE RIGHT(regexp_replace(COALESCE(f.tel,''), '\\D', '', 'g'), 11)=$1
+        AND COALESCE(f.pagamento_metodo,'')='beta_test'
+        AND COALESCE(f.status,'') NOT IN ('encerrado','finalizado','concluido','concluído','cancelado','expirado','arquivado')
+        AND NULLIF((f.encerrado_em)::text,'') IS NULL
+        AND NULLIF(NULL::text,'') IS NULL
+      ORDER BY NULLIF((f.criado_em)::text,'')::timestamptz DESC NULLS LAST
       LIMIT 1`,
     [phone],
   );
