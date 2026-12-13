@@ -495,6 +495,14 @@ const APP_TELEMETRY_EVENTS = new Set([
   "ios_login",
   "ios_consulta_started",
   "ios_payment_confirmed",
+  // Funil do Pix no iPhone
+  "ios_pix_shown",
+  "ios_pix_copied",
+  "ios_pix_app_left",
+  "ios_pix_app_returned",
+  "ios_pix_verify_tapped",
+  "ios_pix_screen_closed",
+  "ios_card_selected",
 ]);
 
 app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
@@ -510,7 +518,7 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
     if (!installId) {
       return res.status(400).json({ ok: false, error: "install_id_invalido" });
     }
-    if ((eventName === "ios_consulta_started" || eventName === "ios_payment_confirmed") && !atendimentoId) {
+    if ((eventName === "ios_consulta_started" || eventName === "ios_payment_confirmed" || eventName.startsWith("ios_pix_") || eventName === "ios_card_selected") && !atendimentoId) {
       return res.status(400).json({ ok: false, error: "atendimento_id_invalido" });
     }
 
@@ -530,6 +538,7 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
         JSON.stringify({
           platform: "ios",
           user_agent: limitarTexto(req.get("user-agent"), 300),
+          elapsed_ms: Number.isFinite(Number(body.elapsed_ms)) && Number(body.elapsed_ms) >= 0 ? Math.min(Math.round(Number(body.elapsed_ms)), 86400000) : undefined,
         }),
         capturedAt,
       ]
