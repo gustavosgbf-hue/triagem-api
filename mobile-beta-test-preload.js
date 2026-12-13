@@ -341,6 +341,29 @@ function installBetaTestRoutes(app) {
     }
   });
 
+  // Conta de teste: encerra atendimentos demonstrativos abertos para voltar ao início.
+  // Só age na conta beta (telefone de teste) e só em atendimentos pagos com beta_test.
+  app.post('/api/paciente/beta/encerrar', authPaciente, JSON_BODY, async (req, res) => {
+    try {
+      const paciente = await pacienteBeta(req.pacienteId);
+      if (!paciente) return res.status(403).json({ ok: false, error: 'Disponível apenas na conta de teste.' });
+      const { rowCount } = await pool.query(
+        `UPDATE fila_atendimentos
+            SET status='encerrado', status_atendimento='Teste encerrado', encerrado_em=NOW()
+          WHERE RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)=$1
+            AND COALESCE(pagamento_metodo,'')='beta_test'
+            AND COALESCE(status,'') NOT IN ('encerrado','finalizado','concluido','concluído','cancelado','expirado','arquivado')
+            AND encerrado_em IS NULL`,
+        [BETA_TEST_PHONE],
+      );
+      console.log(`[APP-REVIEW] ${rowCount} atendimento(s) de teste encerrado(s)`);
+      return res.json({ ok: true, encerrados: rowCount });
+    } catch (error) {
+      console.error('[APP-REVIEW-ENCERRAR]', error);
+      return res.status(500).json({ ok: false, error: 'Não foi possível encerrar o teste.' });
+    }
+  });
+
   app.post('/api/paciente/beta/iniciar', authPaciente, JSON_BODY, async (req, res) => {
     try {
       const paciente = await pacienteBeta(req.pacienteId);
