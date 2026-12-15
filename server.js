@@ -503,6 +503,13 @@ const APP_TELEMETRY_EVENTS = new Set([
   "ios_pix_verify_tapped",
   "ios_pix_screen_closed",
   "ios_card_selected",
+  // Fluxo do visitante (entrada do app sem login)
+  "ios_guest_home_view",
+  "ios_guest_complaint_submitted",
+  "ios_guest_phone_submitted",
+  "ios_guest_identity_submitted",
+  "ios_guest_paid",
+  "ios_guest_access_confirmed",
 ]);
 
 app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
@@ -518,7 +525,7 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
     if (!installId) {
       return res.status(400).json({ ok: false, error: "install_id_invalido" });
     }
-    if ((eventName === "ios_consulta_started" || eventName === "ios_payment_confirmed" || eventName.startsWith("ios_pix_") || eventName === "ios_card_selected") && !atendimentoId) {
+    if ((eventName === "ios_consulta_started" || eventName === "ios_payment_confirmed" || eventName.startsWith("ios_pix_") || eventName === "ios_card_selected" || eventName === "ios_guest_paid" || eventName === "ios_guest_access_confirmed") && !atendimentoId) {
       return res.status(400).json({ ok: false, error: "atendimento_id_invalido" });
     }
 
