@@ -22,10 +22,18 @@ test("elasticidade log-log", () => {
 const livre = { congelar_orcamento: false, congelar_tcpa: false, testes_planejados: [] };
 const bom = () => econ({ elasticidade: { b: 0.9 }, google: { pagamentos: 90, novos: 40, gasto: 180000, margem_media: 2700 } });
 
-test("padrão: orçamento e CPA congelados (350/46), só insights", () => {
+test("padrão: orçamento e CPA congelados, só insights, sem teste de CPA planejado", () => {
   const r = planejar({ snapshot: snap(), economia: econ(), capacidade: { espera_p75_min: 5 }, agora });
   assert.equal(r.propostas.filter(p => p.tipo === "orcamento" || p.tipo === "tcpa").length, 0);
-  assert.ok(r.insights.some(i => i.codigo === "congelado" && /R\$ 42/.test(i.mensagem)));
+  assert.ok(r.insights.some(i => i.codigo === "congelado" && /CPA desejado mantido/.test(i.mensagem)));
+  assert.ok(!r.insights.some(i => /R\$ 42/.test(i.mensagem)));
+});
+
+test("sem CPA desejado (Maximizar conversões): só informa, nunca propõe CPA", () => {
+  const s = snap({ campanhas: [{ ...campanha(), tcpa: null, estrategia: "MAXIMIZE_CONVERSIONS" }] });
+  const r = planejar({ snapshot: s, economia: econ(), capacidade: {}, config: { congelar_orcamento: true, congelar_tcpa: false, testes_planejados: [{ id: "x", tipo: "tcpa", para: 42, nota: "x" }] }, agora });
+  assert.equal(r.propostas.filter(p => p.tipo === "tcpa").length, 0);
+  assert.ok(r.insights.some(i => i.codigo === "sem_tcpa"));
 });
 
 test("não reduz abaixo do habitual mesmo com custo marginal alto", () => {
@@ -101,7 +109,7 @@ test("faixa excepcional até 500, nunca acima", () => {
 });
 
 test("teste planejado de CPA 42 só quando descongelado e isolado", () => {
-  const cfg = { congelar_orcamento: true, congelar_tcpa: false };
+  const cfg = { congelar_orcamento: true, congelar_tcpa: false, testes_planejados: [{ id: "tcpa_42", tipo: "tcpa", para: 42, nota: "Retorno isolado ao CPA de R$ 42" }] };
   const r = planejar({ snapshot: snap(), economia: econ(), capacidade: {}, config: cfg, agora });
   const t = r.propostas.find(p => p.tipo === "tcpa");
   assert.equal(t.para, 42); assert.equal(t.prioridade, "teste");
