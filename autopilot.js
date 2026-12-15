@@ -23,9 +23,9 @@ export const CONFIG_PADRAO = Object.freeze({
   orcamento_excepcional: 500,     // só como proposta "excepcional"; acima disso nunca
   orcamento_piso: 100,
   congelar_orcamento: true,       // manter R$ 350 enquanto avalia melhorias recentes
-  congelar_tcpa: true,            // manter CPA R$ 46
-  congelamento_motivo: "Avaliando efeito das mudanças de 18/11 (orçamento), 20/11 (CPA), 25/11 (horários) e da landing.",
-  testes_planejados: [{ id: "tcpa_42", tipo: "tcpa", para: 42, nota: "Retorno isolado ao CPA de R$ 42" }],
+  congelar_tcpa: true,            // sem CPA desejado desde 04/12/2026 19h41 (Maximizar conversões); nunca propor CPA sem autorização
+  congelamento_motivo: "Orçamento mantido em R$ 350/dia, sem CPA desejado desde 04/12. Avaliando o fim do aprendizado após as palavras-chave de 09/12.",
+  testes_planejados: [],
   intervalo_isolamento_dias: 7,   // entre mudanças de orçamento e de CPA (nunca juntas)
   limiar_reducao: 0.5,            // só propõe reduzir se o valor do pagamento adicional < 50% do custo dele
   min_novos_aumento: 0.35,        // aumento exige que >= 35% dos pagamentos do Google sejam pacientes novos
@@ -182,6 +182,10 @@ export function planejar({ snapshot, economia, capacidade, historico = [], confi
   // 3) CPA desejado: um passo por vez, isolado, respeitando o ciclo de aprendizado. Inclui testes planejados por você.
   for (const c of campanhas) {
     if (mudouNesteCiclo) break;
+    if (!c.tcpa && c.estrategia === "MAXIMIZE_CONVERSIONS") {
+      insights.push({ codigo: "sem_tcpa", mensagem: "Maximizar conversões sem CPA desejado (removido em 04/12/2026, 19h41). O Autopilot não propõe CPA desejado sem sua autorização." });
+      continue;
+    }
     if (!c.tcpa || !["MAXIMIZE_CONVERSIONS", "TARGET_CPA"].includes(c.estrategia)) continue;
     if (cfg.congelar_tcpa) {
       const t = (cfg.testes_planejados || []).find(x => x.tipo === "tcpa");
@@ -259,7 +263,12 @@ const SQL = [
      enviada_em TIMESTAMPTZ, aplicada_em TIMESTAMPTZ, resultado JSONB, avaliacao JSONB)`,
   `CREATE INDEX IF NOT EXISTS autopilot_decisoes_status ON autopilot_decisoes (status, plataforma)`,
   `CREATE TABLE IF NOT EXISTS autopilot_marcos (id BIGSERIAL PRIMARY KEY, dia DATE NOT NULL, descricao TEXT NOT NULL, criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
-  `CREATE TABLE IF NOT EXISTS autopilot_eventos (id BIGSERIAL PRIMARY KEY, criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(), tipo TEXT NOT NULL, dados JSONB)`
+  `CREATE TABLE IF NOT EXISTS autopilot_eventos (id BIGSERIAL PRIMARY KEY, criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(), tipo TEXT NOT NULL, dados JSONB)`,
+  // Marcos de dezembro/2026 (idempotente).
+  `INSERT INTO autopilot_marcos (dia, descricao) SELECT '2026-12-04', 'CPA desejado de R$ 46 removido às 19h41; Maximizar conversões sem CPA, R$ 350/dia'
+     WHERE NOT EXISTS (SELECT 1 FROM autopilot_marcos WHERE dia='2026-12-04' AND descricao LIKE 'CPA desejado de R$ 46 removido%')`,
+  `INSERT INTO autopilot_marcos (dia, descricao) SELECT '2026-12-09', '14 palavras-chave adicionadas via API (9 ampla, 5 frase "chat"); 4 recursos da campanha removidos; reinício do aprendizado'
+     WHERE NOT EXISTS (SELECT 1 FROM autopilot_marcos WHERE dia='2026-12-09' AND descricao LIKE '14 palavras-chave adicionadas%')`
 ];
 
 export function registrarRotasAutopilot(app, { pool, checkAdmin, tokens, adminEmail, financeiro, log = console }) {
