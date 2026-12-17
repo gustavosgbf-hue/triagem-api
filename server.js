@@ -503,6 +503,13 @@ const APP_TELEMETRY_EVENTS = new Set([
   "ios_pix_verify_tapped",
   "ios_pix_screen_closed",
   "ios_card_selected",
+  // Fluxo do visitante (entrada do app sem login)
+  "ios_guest_home_view",
+  "ios_guest_complaint_submitted",
+  "ios_guest_phone_submitted",
+  "ios_guest_identity_submitted",
+  "ios_guest_paid",
+  "ios_guest_access_confirmed",
 ]);
 
 app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
@@ -518,7 +525,7 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
     if (!installId) {
       return res.status(400).json({ ok: false, error: "install_id_invalido" });
     }
-    if ((eventName === "ios_consulta_started" || eventName === "ios_payment_confirmed" || eventName.startsWith("ios_pix_") || eventName === "ios_card_selected") && !atendimentoId) {
+    if ((eventName === "ios_consulta_started" || eventName === "ios_payment_confirmed" || eventName.startsWith("ios_pix_") || eventName === "ios_card_selected" || eventName === "ios_guest_paid" || eventName === "ios_guest_access_confirmed") && !atendimentoId) {
       return res.status(400).json({ ok: false, error: "atendimento_id_invalido" });
     }
 
@@ -4769,6 +4776,16 @@ app.post("/api/atendimento/atualizar-triagem", async (req, res) => {
     const emailLimpo = normalizarEmail(email);
     const idadeClinica = calcularIdadePorNascimento(dataNascLimpa) || campos.idade || "";
 
+    const acessoTriagem = await acessoAtendimento.autorizarTriagem(req, atendimentoId, { cpf, tel });
+    if (!acessoTriagem.ok) {
+      if (acessoTriagem.inexistente) return res.status(404).json({ ok: false, error: "Atendimento nao encontrado" });
+      registrarNegado(req, "POST /api/atendimento/atualizar-triagem", atendimentoId, acessoTriagem.motivo);
+      return res.status(401).json({ ok: false, code: "ACESSO_NECESSARIO", error: "Confirme seu acesso para continuar esta consulta." });
+    }
+    // Sem chave nem sessão, não troca a identidade do paciente; só completa o que estiver vazio.
+    const identidadeLivre = acessoTriagem.papel !== "compat";
+    console.log(`[TRIAGEM-ACESSO] #${Number(atendimentoId)} papel=${acessoTriagem.papel}`);
+
     // ── AGENDAMENTO: fluxo original sem interceptação ──────────────────────
     if (agendamentoId) {
       const result = await pool.query(
@@ -4846,11 +4863,11 @@ app.post("/api/atendimento/atualizar-triagem", async (req, res) => {
       `UPDATE fila_atendimentos
           SET triagem=$2, queixa=$3, idade=$4, sexo=$5, alergias=$6, cronicas=$7,
               medicacoes=$8, solicita=$9, status=$10, aprovacao_token=NULL,
-              nome=COALESCE($11,nome),
-              tel=COALESCE($12,tel),
-              cpf=COALESCE($13,cpf),
-              data_nascimento=COALESCE($14,data_nascimento),
-              email=COALESCE($15,email),
+              nome=CASE WHEN $17 THEN COALESCE($11,nome) ELSE COALESCE(NULLIF(nome,''),$11) END,
+              tel=CASE WHEN $17 THEN COALESCE($12,tel) ELSE COALESCE(NULLIF(tel,''),$12) END,
+              cpf=CASE WHEN $17 THEN COALESCE($13,cpf) ELSE COALESCE(NULLIF(cpf,''),$13) END,
+              data_nascimento=CASE WHEN $17 THEN COALESCE($14,data_nascimento) ELSE COALESCE(NULLIF(data_nascimento,''),$14) END,
+              email=CASE WHEN $17 THEN COALESCE($15,email) ELSE COALESCE(NULLIF(email,''),$15) END,
               fallback_disponivel_em=CASE
                 WHEN categoria_atendimento='especialista_imediato'
                   AND fallback_disponivel_em IS NULL
@@ -4863,7 +4880,7 @@ app.post("/api/atendimento/atualizar-triagem", async (req, res) => {
       [atendimentoId, triagemCompacta, campos.queixa||triagemCompacta, idadeClinica, campos.sexo||"",
        campos.alergias||"", campos.cronicas||"", campos.medicacoes||"", campos.solicita||"",
        novoStatus, nomeLimpo, telLimpo, cpfLimpo, dataNascLimpa, emailLimpo,
-       ESPECIALISTA_FALLBACK_MINUTOS]
+       ESPECIALISTA_FALLBACK_MINUTOS, identidadeLivre]
     );
     if (result.rowCount === 0) return res.status(404).json({ ok: false, error: "Atendimento nao encontrado" });
     const at = result.rows[0];
