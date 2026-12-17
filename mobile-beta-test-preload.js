@@ -36,6 +36,12 @@ function etapaBeta(row) {
   return 'triagem';
 }
 
+// Sem login (visitante com chave do atendimento), estas rotas de demonstração não se aplicam.
+function soComLogin(req, res, next) {
+  if (!String(req.headers.authorization || '').trim()) return next('route');
+  return authPaciente(req, res, next);
+}
+
 function authPaciente(req, res, next) {
   try {
     const raw = String(req.headers.authorization || '');
@@ -405,7 +411,7 @@ function installBetaTestRoutes(app) {
     }
   });
 
-  app.get('/api/paciente/atendimento/:id/chat-v2', authPaciente, async (req, res, next) => {
+  app.get('/api/paciente/atendimento/:id/chat-v2', soComLogin, async (req, res, next) => {
     try {
       const paciente = await pacienteBeta(req.pacienteId);
       if (!paciente) return next();
@@ -428,7 +434,7 @@ function installBetaTestRoutes(app) {
     }
   });
 
-  app.post('/api/paciente/atendimento/:id/chat-v2', authPaciente, JSON_BODY, async (req, res, next) => {
+  app.post('/api/paciente/atendimento/:id/chat-v2', soComLogin, JSON_BODY, async (req, res, next) => {
     try {
       const paciente = await pacienteBeta(req.pacienteId);
       if (!paciente) return next();

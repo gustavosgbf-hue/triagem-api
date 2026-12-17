@@ -2,7 +2,7 @@ import express from 'express';
 import pg from 'pg';
 import jwt from 'jsonwebtoken';
 import { ehTokenMedico } from './auth-tokens.js';
-import { criarAcessoAtendimento, exporChave, registrarNegado } from './acesso-atendimento.js';
+import { criarAcessoAtendimento, exporChave, registrarNegado, pacienteOuChave } from './acesso-atendimento.js';
 
 const { Pool } = pg;
 const pool = new Pool({
@@ -93,6 +93,17 @@ async function atendimentoDoPaciente(pacienteId, atendimentoId) {
 }
 
 const acessoAtendimento = criarAcessoAtendimento({ pool });
+const authPacienteOuChave = pacienteOuChave(acessoAtendimento);
+
+// Login do paciente: atendimento dele. Chave: só o atendimento da própria chave.
+async function atendimentoAutorizado(req, atendimentoId) {
+  if (req.pacienteId) return atendimentoDoPaciente(req.pacienteId, atendimentoId);
+  if (req.chaveAtendimentoId && req.chaveAtendimentoId === atendimentoId) {
+    const { rows } = await pool.query('SELECT * FROM fila_atendimentos WHERE id=$1 LIMIT 1', [atendimentoId]);
+    return rows[0] || null;
+  }
+  return null;
+}
 
 function installChatExperience(app) {
   if (app.locals.__chatExperienceInstalled) return;
@@ -169,13 +180,13 @@ function installChatExperience(app) {
     }
   });
 
-  app.get('/api/paciente/atendimento/:id/chat-v2', authPaciente, async (req, res) => {
+  app.get('/api/paciente/atendimento/:id/chat-v2', authPacienteOuChave, async (req, res) => {
     try {
       noStore(res);
       await ensureChatSchema();
       const atendimentoId = Number(req.params.id);
       if (!atendimentoId) return res.status(400).json({ ok: false, error: 'Atendimento inválido' });
-      const atendimento = await atendimentoDoPaciente(req.pacienteId, atendimentoId);
+      const atendimento = await atendimentoAutorizado(req, atendimentoId);
       if (!atendimento) return res.status(404).json({ ok: false, error: 'Atendimento não encontrado' });
       if (!['confirmado','isento_admin'].includes(String(atendimento.pagamento_status || '').toLowerCase())) {
         return res.status(402).json({ ok: false, error: 'Pagamento confirmado é necessário para acessar esta consulta.' });
@@ -212,7 +223,7 @@ function installChatExperience(app) {
     }
   });
 
-  app.post('/api/paciente/atendimento/:id/chat-v2', express.json({ limit: '1mb' }), authPaciente, async (req, res) => {
+  app.post('/api/paciente/atendimento/:id/chat-v2', express.json({ limit: '1mb' }), authPacienteOuChave, async (req, res) => {
     try {
       noStore(res);
       await ensureChatSchema();
@@ -221,7 +232,7 @@ function installChatExperience(app) {
       const replyToId = req.body?.reply_to_id ? Number(req.body.reply_to_id) : null;
       if (!atendimentoId || !texto) return res.status(400).json({ ok: false, error: 'Mensagem vazia' });
 
-      const atendimento = await atendimentoDoPaciente(req.pacienteId, atendimentoId);
+      const atendimento = await atendimentoAutorizado(req, atendimentoId);
       if (!atendimento) return res.status(404).json({ ok: false, error: 'Atendimento não encontrado' });
       if (!['confirmado','isento_admin'].includes(String(atendimento.pagamento_status || '').toLowerCase())) {
         return res.status(402).json({ ok: false, error: 'Pagamento confirmado é necessário para acessar esta consulta.' });
@@ -247,7 +258,7 @@ function installChatExperience(app) {
          VALUES ($1, 'paciente', $2, $3, NULL, NULL, $4)
          RETURNING id, atendimento_id, autor, texto, arquivo_url, arquivo_tipo, arquivo_nome,
                    criado_em, reply_to_id, lido_paciente_em, lido_medico_em`,
-        [atendimentoId, req.pacienteId, texto, replyToId],
+        [atendimentoId, req.pacienteId || null, texto, replyToId],
       );
       return res.json({ ok: true, mensagem: rows[0] });
     } catch (error) {
