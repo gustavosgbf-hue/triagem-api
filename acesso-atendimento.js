@@ -151,7 +151,31 @@ export function criarAcessoAtendimento({ pool, segredo = process.env.JWT_SECRET,
     return { ok: false, motivo: chave ? "chave_invalida" : (bearer ? "token_sem_vinculo" : "sem_credencial") };
   }
 
-  return { garantirSchema, emitirChave, avaliar };
+  // Rota da triagem: chave do atendimento, dono logado ou médico.
+  // Compatibilidade temporária: versões do app que ainda não enviam chave nem sessão
+  // passam só se CPF e celular enviados conferem com os do atendimento; nesse caso
+  // a rota não pode alterar a identidade do paciente (papel "compat").
+  async function autorizarTriagem(req, atendimentoId, { cpf, tel } = {}) {
+    const r = await avaliar(req, atendimentoId, { legado: false });
+    if (r.ok || r.inexistente || r.motivo === "id_invalido") return r;
+    const cpfD = String(cpf || "").replace(/\D/g, "");
+    const telD = String(tel || "").replace(/\D/g, "").slice(-10);
+    if (cpfD.length === 11 && telD.length === 10) {
+      const { rows } = await pool.query(
+        `SELECT 1 FROM fila_atendimentos
+          WHERE id=$1
+            AND (regexp_replace(COALESCE(cpf,''),'\\D','','g') = $2
+                 OR regexp_replace(COALESCE(pagador_cpf,''),'\\D','','g') = $2)
+            AND RIGHT(regexp_replace(COALESCE(tel,''),'\\D','','g'), 10) = $3
+          LIMIT 1`,
+        [Number(atendimentoId), cpfD, telD]
+      );
+      if (rows.length) return { ok: true, papel: "compat" };
+    }
+    return { ok: false, motivo: r.motivo === "sem_credencial" ? "sem_credencial_ou_dados" : r.motivo };
+  }
+
+  return { garantirSchema, emitirChave, avaliar, autorizarTriagem };
 }
 
 // ── Documentos: links assinados no lugar das URLs públicas do R2 ─────────────
