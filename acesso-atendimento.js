@@ -178,6 +178,30 @@ export function criarAcessoAtendimento({ pool, segredo = process.env.JWT_SECRET,
   return { garantirSchema, emitirChave, avaliar, autorizarTriagem };
 }
 
+// Rotas do paciente no app: aceita login do paciente (Bearer) ou, sem login,
+// a chave do próprio atendimento da URL (visitante que acabou de pagar).
+// Com a chave, req.chaveAtendimentoId fica preso ao :id; nada além daquele atendimento.
+export function pacienteOuChave(acesso, { segredo = process.env.JWT_SECRET } = {}) {
+  return async function (req, res, next) {
+    const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+    if (bearer) {
+      try {
+        const d = jwt.verify(bearer, segredo);
+        if (d?.tipo === "paciente" && d?.id) { req.pacienteId = Number(d.id); return next(); }
+      } catch { /* cai no 401 abaixo */ }
+      return res.status(401).json({ ok: false, error: "Sessão expirada" });
+    }
+    const id = Number(req.params.id);
+    if (!String(req.headers[CABECALHO_CHAVE] || "").trim()) return res.status(401).json({ ok: false, error: "Token não fornecido" });
+    try {
+      const r = await acesso.avaliar(req, id, { legado: false });
+      if (r.ok && r.papel === "chave") { req.chaveAtendimentoId = id; return next(); }
+      registrarNegado(req, req.path, id, r.motivo || "chave_invalida");
+    } catch { /* 401 */ }
+    return res.status(401).json({ ok: false, code: "ACESSO_NECESSARIO", error: "Confirme seu acesso para ver esta conversa." });
+  };
+}
+
 // ── Documentos: links assinados no lugar das URLs públicas do R2 ─────────────
 const PREFIXOS_PROTEGIDOS = ["chat/", "chat-esp/", "consultas/", "renovacao/"];
 

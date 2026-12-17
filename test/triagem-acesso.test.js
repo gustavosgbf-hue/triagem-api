@@ -91,3 +91,38 @@ test("atendimento inexistente é sinalizado", async () => {
   const r = await cenario().autorizarTriagem(req(), 999, { cpf: "52998224725", tel: "98999990001" });
   assert.equal(r.inexistente, true);
 });
+
+// ── Chat e anexos do app: login do paciente ou chave do próprio atendimento ──
+import { pacienteOuChave } from "../acesso-atendimento.js";
+
+function rodar(mw, req) {
+  return new Promise((resolve) => {
+    const res = { code: 200, status(c) { this.code = c; return this; }, json(b) { resolve({ next: false, code: this.code, body: b }); } };
+    mw(req, res, () => resolve({ next: true, req }));
+  });
+}
+const reqChat = (id, h = {}) => ({ params: { id: String(id) }, headers: h, socket: {}, path: `/api/paciente/atendimento/${id}/chat-v2` });
+
+test("chat: chave do atendimento libera só aquele atendimento", async () => {
+  const mw = pacienteOuChave(cenario(), { segredo: SEG });
+  const ok = await rodar(mw, reqChat(101, { "x-atendimento-chave": "chave-do-101-ficticia-aaaaaaaaaaaa" }));
+  assert.equal(ok.next, true);
+  assert.equal(ok.req.chaveAtendimentoId, 101);
+  assert.equal(ok.req.pacienteId, undefined, "chave não vira login");
+  const outro = await rodar(mw, reqChat(102, { "x-atendimento-chave": "chave-do-101-ficticia-aaaaaaaaaaaa" }));
+  assert.deepEqual([outro.next, outro.code], [false, 401]);
+});
+
+test("chat: sem credencial ou com token inválido, 401", async () => {
+  const mw = pacienteOuChave(cenario(), { segredo: SEG });
+  assert.equal((await rodar(mw, reqChat(101))).code, 401);
+  assert.equal((await rodar(mw, reqChat(101, { authorization: "Bearer " + jwt.sign({ tipo: "paciente", id: 7 }, "outro") }))).code, 401);
+  assert.equal((await rodar(mw, reqChat(101, { authorization: "Bearer " + jwt.sign({ tipo: "medico", id: 1, email: "a@b.c" }, SEG) }))).code, 401);
+});
+
+test("chat: login do paciente continua funcionando", async () => {
+  const mw = pacienteOuChave(cenario(), { segredo: SEG });
+  const r = await rodar(mw, reqChat(101, { authorization: "Bearer " + jwt.sign({ tipo: "paciente", id: 7 }, SEG) }));
+  assert.equal(r.next, true);
+  assert.equal(r.req.pacienteId, 7);
+});

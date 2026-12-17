@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
+import { criarAcessoAtendimento, pacienteOuChave } from './acesso-atendimento.js';
 
 const { Pool } = pg;
 const pool = new Pool({
@@ -87,17 +88,28 @@ function mimePermitido(mime) {
   return value === 'application/pdf' || value.startsWith('image/') || value.startsWith('audio/');
 }
 
+const authPacienteOuChave = pacienteOuChave(criarAcessoAtendimento({ pool }));
+
+async function atendimentoAutorizado(req, atendimentoId) {
+  if (req.pacienteId) return atendimentoDoPaciente(req.pacienteId, atendimentoId);
+  if (req.chaveAtendimentoId && req.chaveAtendimentoId === atendimentoId) {
+    const { rows } = await pool.query('SELECT * FROM fila_atendimentos WHERE id=$1 LIMIT 1', [atendimentoId]);
+    return rows[0] || null;
+  }
+  return null;
+}
+
 function installPatientChatUpload(app) {
   if (app.locals.__patientChatUploadInstalled) return;
   app.locals.__patientChatUploadInstalled = true;
 
-  app.post('/api/paciente/atendimento/:id/upload-v2', authPaciente, upload.single('arquivo'), async (req, res) => {
+  app.post('/api/paciente/atendimento/:id/upload-v2', authPacienteOuChave, upload.single('arquivo'), async (req, res) => {
     try {
       const atendimentoId = Number(req.params.id);
       if (!atendimentoId || !req.file) return res.status(400).json({ ok: false, error: 'Arquivo não informado.' });
       if (!mimePermitido(req.file.mimetype)) return res.status(400).json({ ok: false, error: 'Tipo de arquivo não permitido.' });
 
-      const atendimento = await atendimentoDoPaciente(req.pacienteId, atendimentoId);
+      const atendimento = await atendimentoAutorizado(req, atendimentoId);
       if (!atendimento) return res.status(404).json({ ok: false, error: 'Atendimento não encontrado.' });
       if (!['confirmado','isento_admin'].includes(String(atendimento.pagamento_status || '').toLowerCase())) {
         return res.status(402).json({ ok: false, error: 'Pagamento confirmado é necessário para enviar anexos.' });
@@ -136,7 +148,7 @@ function installPatientChatUpload(app) {
           (atendimento_id, autor, autor_id, texto, arquivo_url, arquivo_tipo, arquivo_nome, reply_to_id)
          VALUES ($1, 'paciente', $2, '', $3, $4, $5, $6)
          RETURNING id, atendimento_id, autor, texto, arquivo_url, arquivo_tipo, arquivo_nome, criado_em, reply_to_id`,
-        [atendimentoId, req.pacienteId, arquivoUrl, tipo, arquivoNome, replyToId],
+        [atendimentoId, req.pacienteId || null, arquivoUrl, tipo, arquivoNome, replyToId],
       );
       return res.json({ ok: true, mensagem: result.rows[0] });
     } catch (error) {
