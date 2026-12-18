@@ -6,6 +6,7 @@
 export const RETENCAO_EVENTOS = new Set([
   'review_prompt_requested',   // app chamou requestReview() (tentativa, não avaliação)
   'review_prompt_unavailable', // loja indisponível no aparelho; nada foi pedido
+  'review_store_page_opened',  // paciente abriu a página da loja pelo perfil (também não é avaliação)
   'consent_prompt_shown',      // cartão de permissão de avisos apareceu
   'consent_prompt_accepted',   // paciente tocou em "Sim"
   'consent_prompt_dismissed',  // paciente tocou em "Agora não" (não é recusa registrada)

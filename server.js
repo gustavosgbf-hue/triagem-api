@@ -8233,7 +8233,10 @@ const FUNIL_EVENTOS = new Set([
   'renovacao_cta_home_click',
   'renovacao_page_view',
   'renovacao_form_start',
-  'renovacao_checkout_start'
+  'renovacao_checkout_start',
+  // Cartão do app no fim da consulta (teste A/B de texto; metadata: variante, atendimento_id, plataforma, loja)
+  'app_card_view',
+  'app_card_click'
 ]);
 
 function limitarTextoFunil(valor, limite) {
