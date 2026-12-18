@@ -24,6 +24,7 @@ import {
   validarDadosPrescritor,
 } from "./memed-utils.js";
 import { registrarRotaGanhosMedico, GANHOS_INICIO_ISO } from "./medico-ganhos.js";
+import { registrarRotaRetencao } from "./retencao-app.js";
 import { calcularMargemConsulta, validarAcaoMargem, transactionIdMargem } from "./margem-consulta.js";
 import { ehTokenMedico, ehTokenPrescritor, criarVerificadorMedicoAtivo } from "./auth-tokens.js";
 import { criarAcessoAtendimento, exporChave, registrarNegado, lerLinkAssinado, gerarChave, hashChave } from "./acesso-atendimento.js";
@@ -556,6 +557,9 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
     return res.status(400).json({ ok: false, error: "tracking_payload_invalido" });
   }
 });
+
+// Pedido de avaliação e de permissão de avisos no app (iOS e Android). Ver retencao-app.js.
+registrarRotaRetencao(app, { pool, rateLimiter: rlAttribution, sha256Hex, schemaReady: adsAttributionSchemaReady });
 
 app.post("/api/tracking/app-install", rlAttribution, async (req, res) => {
   try {
