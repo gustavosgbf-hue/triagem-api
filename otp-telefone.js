@@ -4,15 +4,16 @@
 // WhatsApp: usa a mesma conta da API oficial da Meta já configurada no Render
 // (WHATSAPP_TOKEN e WHATSAPP_PHONE_NUMBER_ID). Código de acesso exige um modelo de
 // mensagem da categoria AUTENTICAÇÃO aprovado no WhatsApp Manager; o nome dele vai em
-// WHATSAPP_OTP_TEMPLATE (idioma em WHATSAPP_OTP_TEMPLATE_LANG, padrão pt_BR).
-// Sem o modelo, o canal fica desligado e o app continua com o e-mail.
+// WHATSAPP_OTP_TEMPLATE (idioma em WHATSAPP_OTP_TEMPLATE_LANG, padrão pt_BR), e o canal só liga com
+// WHATSAPP_OTP_ATIVO=1. Sem isso, o app continua com o e-mail.
 // SMS: nenhum provedor contratado ainda; o canal só liga quando houver um (SMS_PROVIDER).
 
 export const CANAIS_OTP = ['whatsapp', 'sms', 'email'];
 
 export function canaisDisponiveis(env = process.env) {
   return {
-    whatsapp: Boolean(env.WHATSAPP_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_OTP_TEMPLATE),
+    // Só liga com o modelo aprovado E a chave explícita (depois do teste real de envio).
+    whatsapp: env.WHATSAPP_OTP_ATIVO === '1' && Boolean(env.WHATSAPP_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_OTP_TEMPLATE),
     sms: false, // ligar quando houver provedor (ver enviarCodigoSms)
     email: true,
   };

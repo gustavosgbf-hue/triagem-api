@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canaisDisponiveis, canalPedido, decidirAcessoPorTelefone, enviarCodigoWhatsapp, mascararTelefone, payloadWhatsappOtp, telefoneInternacional } from '../otp-telefone.js';
 
-const envWa = { WHATSAPP_TOKEN: 't', WHATSAPP_PHONE_NUMBER_ID: '123', WHATSAPP_OTP_TEMPLATE: 'codigo_acesso' };
+const envWa = { WHATSAPP_TOKEN: 't', WHATSAPP_PHONE_NUMBER_ID: '123', WHATSAPP_OTP_TEMPLATE: 'codigo_acesso', WHATSAPP_OTP_ATIVO: '1' };
 
 test('WhatsApp só liga com o modelo de autenticação configurado; SMS desligado', () => {
   assert.deepEqual(canaisDisponiveis({ WHATSAPP_TOKEN: 't', WHATSAPP_PHONE_NUMBER_ID: '1' }), { whatsapp: false, sms: false, email: true });
   assert.equal(canaisDisponiveis(envWa).whatsapp, true);
+  assert.equal(canaisDisponiveis({ ...envWa, WHATSAPP_OTP_ATIVO: '' }).whatsapp, false);
   assert.equal(canalPedido('whatsapp', envWa), 'whatsapp');
   assert.equal(canalPedido('whatsapp', {}), null);
   assert.equal(canalPedido('sms', envWa), null);

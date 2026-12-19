@@ -131,9 +131,14 @@ async function ensureOtpTable() {
     )
   `);
   // Código pelo celular (WhatsApp/SMS): o desafio pode não ter e-mail, e o paciente também.
-  await pool.query(`ALTER TABLE paciente_otp_desafios ADD COLUMN IF NOT EXISTS canal TEXT NOT NULL DEFAULT 'email'`);
-  await pool.query(`ALTER TABLE paciente_otp_desafios ALTER COLUMN email DROP NOT NULL`);
-  await pool.query(`ALTER TABLE pacientes ALTER COLUMN email DROP NOT NULL`);
+  // Cada ajuste falha sozinho: o login por e-mail nunca pode parar por causa deles.
+  for (const sql of [
+    `ALTER TABLE paciente_otp_desafios ADD COLUMN IF NOT EXISTS canal TEXT NOT NULL DEFAULT 'email'`,
+    `ALTER TABLE paciente_otp_desafios ALTER COLUMN email DROP NOT NULL`,
+    `ALTER TABLE pacientes ALTER COLUMN email DROP NOT NULL`,
+  ]) {
+    await pool.query(sql).catch((e) => console.warn('[PACIENTE-OTP] ajuste de tabela:', e.message));
+  }
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_paciente_otp_tel ON paciente_otp_desafios(telefone, criado_em DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_paciente_otp_expira ON paciente_otp_desafios(expira_em)`);
 }
@@ -424,6 +429,23 @@ function issuePatientToken(patient) {
   return jwt.sign({ id: patient.id, tipo: 'paciente' }, secret, { expiresIn: '30d' });
 }
 
+// Limite de CPF errado por celular (evita tentar CPFs até acertar). Memória do processo: some no deploy.
+const CPF_ERRADO_MAX = 5;
+const CPF_ERRADO_JANELA_MS = 15 * 60 * 1000;
+const cpfErrado = new Map();
+function cpfBloqueado(phone) {
+  const r = cpfErrado.get(phone);
+  if (!r || Date.now() - r.inicio > CPF_ERRADO_JANELA_MS) return false;
+  return r.total >= CPF_ERRADO_MAX;
+}
+function registrarCpfErrado(phone) {
+  const agora = Date.now();
+  const r = cpfErrado.get(phone);
+  if (!r || agora - r.inicio > CPF_ERRADO_JANELA_MS) cpfErrado.set(phone, { inicio: agora, total: 1 });
+  else r.total += 1;
+  if (cpfErrado.size > 5000) for (const [k, v] of cpfErrado) if (agora - v.inicio > CPF_ERRADO_JANELA_MS) cpfErrado.delete(k);
+}
+
 function installMobileOtpRoutes(app) {
   if (app.locals.__mobileOtpInstalled) return;
   app.locals.__mobileOtpInstalled = true;
@@ -506,7 +528,17 @@ function installMobileOtpRoutes(app) {
       const canal = canalPedido(req.body?.canal);
       if (canal === null) return res.status(400).json({ ok: false, error: 'Este canal não está disponível agora.' });
       if (canal === 'whatsapp' || canal === 'sms') {
+        if (cpfBloqueado(phone)) return res.status(429).json({ ok: false, error: 'Muitas tentativas. Aguarde alguns minutos e tente novamente.' });
         const pacientePorTelefone = await findPatientByPhone(phone);
+        // Número reciclado ou de outra pessoa: quem chega pelo celular precisa saber o CPF do cadastro.
+        const cpfCadastro = normalizeCpf(pacientePorTelefone?.cpf);
+        if (pacientePorTelefone && cpfCadastro.length === 11) {
+          if (!suppliedCpf) return res.json({ ok: true, precisa_dados: true, precisa_cpf: true, email_opcional: true });
+          if (suppliedCpf !== cpfCadastro) {
+            registrarCpfErrado(phone);
+            return res.status(403).json({ ok: false, error: 'O CPF não confere com o cadastro deste celular.' });
+          }
+        }
         const temHistorico = pacientePorTelefone ? false : await phoneHasHistory(phone);
         const decisao = decidirAcessoPorTelefone({
           pacientePorTelefone,
@@ -517,7 +549,10 @@ function installMobileOtpRoutes(app) {
           telefone: phone,
         });
         if (decisao.acao === 'pedir_dados') return res.json({ ok: true, precisa_dados: true, precisa_cpf: true, email_opcional: true });
-        if (decisao.acao === 'erro') return res.status(decisao.status).json({ ok: false, error: decisao.erro });
+        if (decisao.acao === 'erro') {
+          if (decisao.status === 403) registrarCpfErrado(phone);
+          return res.status(decisao.status).json({ ok: false, error: decisao.erro });
+        }
         if (decisao.acao === 'usar_email_do_cadastro') {
           const p = decisao.paciente;
           const challengeId = await createChallenge({ phone: normalizePhone(p.tel), email: normalizeEmail(p.email), cpf: normalizeCpf(p.cpf), name: p.nome || '' });
@@ -601,6 +636,14 @@ function installMobileOtpRoutes(app) {
         await pool.query(`UPDATE paciente_otp_desafios SET tentativas=tentativas+1 WHERE id=$1`, [challengeId]);
         return res.status(401).json({ ok: false, error: 'Código incorreto' });
       }
+      // Uso único mesmo com duas confirmações simultâneas: só a primeira consome o código.
+      const consumo = await pool.query(
+        `UPDATE paciente_otp_desafios SET consumido_em=NOW()
+          WHERE id=$1 AND consumido_em IS NULL AND expira_em > NOW() AND tentativas < $2
+          RETURNING id`,
+        [challengeId, OTP_MAX_ATTEMPTS],
+      );
+      if (!consumo.rowCount) return res.status(401).json({ ok: false, error: 'Código expirado. Solicite um novo.' });
 
       const dadosPaciente = {
         phone: challenge.telefone,
@@ -616,8 +659,6 @@ function installMobileOtpRoutes(app) {
         await pool.query('UPDATE pacientes SET nome=$2 WHERE id=$1', [patient.id, APP_REVIEW_NAME]);
         patient.nome = APP_REVIEW_NAME;
       }
-
-      await pool.query(`UPDATE paciente_otp_desafios SET consumido_em=NOW() WHERE id=$1`, [challengeId]);
 
       const secret = process.env.JWT_SECRET;
       if (!secret) throw new Error('JWT_SECRET não configurada');
