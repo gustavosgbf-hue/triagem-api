@@ -512,6 +512,12 @@ const APP_TELEMETRY_EVENTS = new Set([
   "ios_guest_paid",
   "ios_guest_access_confirmed",
 ]);
+// O Android usa exatamente o mesmo funil, com prefixo android_ (mesmas regras e mesma deduplicação).
+for (const nome of [...APP_TELEMETRY_EVENTS]) APP_TELEMETRY_EVENTS.add(nome.replace(/^ios_/, "android_"));
+function eventoAppExigeAtendimento(nome) {
+  const sufixo = String(nome || "").replace(/^(ios|android)_/, "");
+  return sufixo === "consulta_started" || sufixo === "payment_confirmed" || sufixo.startsWith("pix_") || sufixo === "card_selected" || sufixo === "guest_paid" || sufixo === "guest_access_confirmed";
+}
 
 app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
   try {
@@ -526,7 +532,7 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
     if (!installId) {
       return res.status(400).json({ ok: false, error: "install_id_invalido" });
     }
-    if ((eventName === "ios_consulta_started" || eventName === "ios_payment_confirmed" || eventName.startsWith("ios_pix_") || eventName === "ios_card_selected" || eventName === "ios_guest_paid" || eventName === "ios_guest_access_confirmed") && !atendimentoId) {
+    if (eventoAppExigeAtendimento(eventName) && !atendimentoId) {
       return res.status(400).json({ ok: false, error: "atendimento_id_invalido" });
     }
 
@@ -544,7 +550,7 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
         installId,
         atendimentoId,
         JSON.stringify({
-          platform: "ios",
+          platform: eventName.startsWith("android_") ? "android" : "ios",
           user_agent: limitarTexto(req.get("user-agent"), 300),
           elapsed_ms: Number.isFinite(Number(body.elapsed_ms)) && Number(body.elapsed_ms) >= 0 ? Math.min(Math.round(Number(body.elapsed_ms)), 86400000) : undefined,
         }),
@@ -553,7 +559,7 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
     );
     return res.json({ ok: true });
   } catch (e) {
-    console.warn("[APP-TELEMETRY] Falha ao registrar evento iOS:", e.message);
+    console.warn("[APP-TELEMETRY] Falha ao registrar evento do app:", e.message);
     return res.status(400).json({ ok: false, error: "tracking_payload_invalido" });
   }
 });
@@ -2797,7 +2803,7 @@ app.get('/api/admin/push/campanhas', checkAdmin, async (req,res) => {
   }
 });
 // Avisos estritamente operacionais para todos os dispositivos com push ativo.
-// Modelos são sugestões editáveis. Validação de finalidade técnica é feita no servidor.
+// O texto é fixo: personalizar um aviso técnico já serviu para enviar divulgação a quem não autorizou.
 const PUSH_TECNICO_MODELOS = Object.freeze({
   manutencao: {
     titulo:'Aviso de manutenção · ConsultaJá24h',
@@ -2829,10 +2835,15 @@ app.post('/api/admin/push/campanhas', checkAdmin, express.json({limit:'8kb'}), a
   // comerciais, preços, links externos ou incentivos a contratar atendimento.
   const textoTecnico = (titulo+' '+mensagem).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const padraoComercial = /(?:r\s*\$|\b(?:preco|valor|desconto|promocao|oferta|cupom|agende|agendar|contrate|contratar|compre|comprar|pague|pagamento|pix|economize|consulte-se|consultese|fale com (?:um |o )?medico|atendimento online|consulta medica online|sem sair de casa)\b|https?:\/\/|www\.)/i;
-  if(tecnico && (!Object.hasOwn(PUSH_TECNICO_MODELOS,modelo)
+  // Para todos os aparelhos só saem os modelos técnicos, com o texto exato do modelo.
+  // Divulgação ("Precisa de assistência médica agora?") só vai para quem autorizou.
+  const modeloTecnico = Object.hasOwn(PUSH_TECNICO_MODELOS,modelo) ? PUSH_TECNICO_MODELOS[modelo] : null;
+  if(tecnico && (!modeloTecnico
       || req.body?.confirmacao_tecnica !== true
+      || titulo !== modeloTecnico.titulo
+      || mensagem !== modeloTecnico.mensagem
       || padraoComercial.test(textoTecnico)))
-    return res.status(400).json({ok:false,error:'Para o público geral, use somente conteúdo técnico, sem preços, ofertas, links ou convite para consulta'});
+    return res.status(400).json({ok:false,error:'Para todos os aparelhos, só os avisos técnicos prontos, sem alterar o texto. Divulgação vai apenas para quem autorizou.'});
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)
       || !titulo || titulo.length>90 || !mensagem || mensagem.length>230)
     return res.status(400).json({ok:false,error:'Informe campanha, título e mensagem válidos'});
