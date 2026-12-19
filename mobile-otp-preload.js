@@ -4,6 +4,7 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { createHash, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
+import { canaisDisponiveis, canalPedido, decidirAcessoPorTelefone, enviarCodigoSms, enviarCodigoWhatsapp, mascararTelefone } from './otp-telefone.js';
 
 const { Pool } = pg;
 const pool = new Pool({
@@ -129,6 +130,10 @@ async function ensureOtpTable() {
       criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  // Código pelo celular (WhatsApp/SMS): o desafio pode não ter e-mail, e o paciente também.
+  await pool.query(`ALTER TABLE paciente_otp_desafios ADD COLUMN IF NOT EXISTS canal TEXT NOT NULL DEFAULT 'email'`);
+  await pool.query(`ALTER TABLE paciente_otp_desafios ALTER COLUMN email DROP NOT NULL`);
+  await pool.query(`ALTER TABLE pacientes ALTER COLUMN email DROP NOT NULL`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_paciente_otp_tel ON paciente_otp_desafios(telefone, criado_em DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_paciente_otp_expira ON paciente_otp_desafios(expira_em)`);
 }
@@ -253,7 +258,7 @@ async function sendOtpEmail(email, code) {
   }
 }
 
-async function createChallenge({ phone, email, cpf = '', name = '' }) {
+async function createChallenge({ phone, email, cpf = '', name = '', canal = 'email' }) {
   await otpTableReady();
   await assertSendRate(phone);
   cleanupExpiredChallenges();
@@ -285,9 +290,9 @@ async function createChallenge({ phone, email, cpf = '', name = '' }) {
 
   await pool.query(
     `INSERT INTO paciente_otp_desafios
-      (id, telefone, email, cpf, nome, codigo_hash, expira_em)
-     VALUES ($1,$2,$3,$4,$5,$6,NOW() + ($7 || ' minutes')::interval)`,
-    [id, phone, email, cpf || null, name || null, codeHash, String(OTP_TTL_MINUTES)],
+      (id, telefone, email, cpf, nome, codigo_hash, expira_em, canal)
+     VALUES ($1,$2,$3,$4,$5,$6,NOW() + ($7 || ' minutes')::interval,$8)`,
+    [id, phone, email || null, cpf || null, name || null, codeHash, String(OTP_TTL_MINUTES), canal],
   );
 
   if (isAppReview) {
@@ -296,13 +301,54 @@ async function createChallenge({ phone, email, cpf = '', name = '' }) {
   }
 
   try {
-    await sendOtpEmail(email, code);
+    if (canal === 'whatsapp') await enviarCodigoWhatsapp({ telefone: phone, codigo: code });
+    else if (canal === 'sms') await enviarCodigoSms({ telefone: phone, codigo: code });
+    else await sendOtpEmail(email, code);
   } catch (error) {
     await pool.query(`DELETE FROM paciente_otp_desafios WHERE id=$1`, [id]).catch(() => {});
     throw error;
   }
 
   return id;
+}
+
+async function findPatientByCpf(cpf) {
+  if (!cpf || cpf.length !== 11) return null;
+  const result = await pool.query(
+    `SELECT id, nome, email, cpf, tel FROM pacientes
+      WHERE regexp_replace(COALESCE(cpf,''), '\\D', '', 'g') = $1
+      ORDER BY id ASC LIMIT 1`,
+    [cpf],
+  );
+  return result.rows[0] || null;
+}
+
+// Paciente confirmado pelo próprio celular (WhatsApp/SMS). Nunca junta contas pelo e-mail informado,
+// porque esse e-mail não foi confirmado: só pelo celular ou pelo CPF de um cadastro sem outro celular.
+async function ensurePatientByPhoneChannel({ phone, email, cpf, name }) {
+  const porTelefone = await findPatientByPhone(phone);
+  if (porTelefone) return porTelefone;
+  const porCpf = await findPatientByCpf(cpf);
+  if (porCpf) {
+    const telCadastro = normalizePhone(porCpf.tel);
+    if (telCadastro && telCadastro !== phone) throw new Error('CPF vinculado a outro celular');
+    await pool.query(`UPDATE pacientes SET tel=$2 WHERE id=$1`, [porCpf.id, phone]);
+    const atualizado = await pool.query(`SELECT id,nome,email,cpf,tel FROM pacientes WHERE id=$1`, [porCpf.id]);
+    return atualizado.rows[0];
+  }
+  let emailLivre = null;
+  if (email && validEmail(email)) {
+    const usado = await pool.query(`SELECT 1 FROM pacientes WHERE LOWER(email)=LOWER($1) LIMIT 1`, [email]);
+    if (!usado.rowCount) emailLivre = email;
+  }
+  const passwordHash = await bcrypt.hash(randomUUID() + randomUUID(), 10);
+  const inserted = await pool.query(
+    `INSERT INTO pacientes (nome,email,senha_hash,cpf,tel)
+     VALUES ($1,$2,$3,NULLIF($4,''),$5)
+     RETURNING id,nome,email,cpf,tel`,
+    [name || 'Paciente', emailLivre, passwordHash, cpf || '', phone],
+  );
+  return inserted.rows[0];
 }
 
 async function ensurePatient({ phone, email, cpf, name }) {
@@ -442,6 +488,11 @@ function installMobileOtpRoutes(app) {
     }
   });
 
+  // Quais canais de código estão ligados (o app mostra só esses).
+  app.get('/api/paciente/otp/canais', otpWebCors, (req, res) => {
+    res.json({ ok: true, canais: canaisDisponiveis() });
+  });
+
   app.post('/api/paciente/otp/solicitar', otpWebCors, JSON_BODY, async (req, res) => {
     try {
       await otpTableReady();
@@ -450,6 +501,39 @@ function installMobileOtpRoutes(app) {
       const suppliedCpf = normalizeCpf(req.body?.cpf);
 
       if (phone.length < 10) return res.status(400).json({ ok: false, error: 'Celular inválido' });
+
+      // Código pelo celular. Sem "canal" (versões antigas do app), segue o fluxo por e-mail abaixo.
+      const canal = canalPedido(req.body?.canal);
+      if (canal === null) return res.status(400).json({ ok: false, error: 'Este canal não está disponível agora.' });
+      if (canal === 'whatsapp' || canal === 'sms') {
+        const pacientePorTelefone = await findPatientByPhone(phone);
+        const temHistorico = pacientePorTelefone ? false : await phoneHasHistory(phone);
+        const decisao = decidirAcessoPorTelefone({
+          pacientePorTelefone,
+          temHistorico,
+          cpfInformado: suppliedCpf,
+          cpfConfereHistorico: temHistorico && suppliedCpf ? await historyHasCpf(phone, suppliedCpf) : false,
+          pacientePorCpf: pacientePorTelefone ? null : await findPatientByCpf(suppliedCpf),
+          telefone: phone,
+        });
+        if (decisao.acao === 'pedir_dados') return res.json({ ok: true, precisa_dados: true, precisa_cpf: true, email_opcional: true });
+        if (decisao.acao === 'erro') return res.status(decisao.status).json({ ok: false, error: decisao.erro });
+        if (decisao.acao === 'usar_email_do_cadastro') {
+          const p = decisao.paciente;
+          const challengeId = await createChallenge({ phone: normalizePhone(p.tel), email: normalizeEmail(p.email), cpf: normalizeCpf(p.cpf), name: p.nome || '' });
+          return res.json({ ok: true, challenge_id: challengeId, canal: 'email', email_mascarado: maskEmail(p.email), aviso: 'Este CPF já tem cadastro com outro celular. Enviamos o código para o e-mail desse cadastro.' });
+        }
+        const p = decisao.paciente;
+        const history = p ? null : await findHistoryIdentity(phone);
+        const challengeId = await createChallenge({
+          phone,
+          email: p ? normalizeEmail(p.email) : suppliedEmail,
+          cpf: p ? normalizeCpf(p.cpf) : suppliedCpf,
+          name: p?.nome || history?.nome || '',
+          canal,
+        });
+        return res.json({ ok: true, challenge_id: challengeId, canal, destino_mascarado: mascararTelefone(phone), tem_email: Boolean(p?.email) });
+      }
 
       const patient = await findPatientByPhone(phone);
       if (patient?.email) {
@@ -518,12 +602,15 @@ function installMobileOtpRoutes(app) {
         return res.status(401).json({ ok: false, error: 'Código incorreto' });
       }
 
-      const patient = await ensurePatient({
+      const dadosPaciente = {
         phone: challenge.telefone,
         email: challenge.email,
         cpf: normalizeCpf(challenge.cpf),
         name: challenge.nome || 'Paciente',
-      });
+      };
+      const patient = (challenge.canal === 'whatsapp' || challenge.canal === 'sms')
+        ? await ensurePatientByPhoneChannel(dadosPaciente)
+        : await ensurePatient(dadosPaciente);
 
       if (normalizePhone(challenge.telefone) === APP_REVIEW_PHONE) {
         await pool.query('UPDATE pacientes SET nome=$2 WHERE id=$1', [patient.id, APP_REVIEW_NAME]);
