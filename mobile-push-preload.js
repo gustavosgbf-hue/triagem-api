@@ -1,3 +1,4 @@
+import { versaoConsentimento } from './retencao-app.js';
 import express from 'express';
 import pg from 'pg';
 import jwt from 'jsonwebtoken';
@@ -394,10 +395,12 @@ function installRoutes(app) {
   });
   app.post('/api/paciente/push-marketing', express.json({limit:'4kb'}), authPaciente, async (req,res) => {
     if (typeof req.body?.autorizado !== 'boolean') return res.status(400).json({ok:false});
+    // v1: chave do perfil; v2: cartão "avisos e lembretes" no fim da consulta.
+    const versao = versaoConsentimento(req.body?.versao);
     try {
       await ensureSchema();
       await pool.query(`INSERT INTO paciente_push_marketing(paciente_id,autorizado,versao)
-        VALUES($1,$2,'v1') ON CONFLICT(paciente_id) DO UPDATE SET autorizado=EXCLUDED.autorizado,versao=EXCLUDED.versao,atualizado_em=NOW()`,[req.pacienteId,req.body.autorizado]);
+        VALUES($1,$2,$3) ON CONFLICT(paciente_id) DO UPDATE SET autorizado=EXCLUDED.autorizado,versao=EXCLUDED.versao,atualizado_em=NOW()`,[req.pacienteId,req.body.autorizado,versao]);
       res.json({ok:true,autorizado:req.body.autorizado});
     } catch { res.status(500).json({ok:false,error:'Não foi possível salvar a preferência.'}); }
   });
