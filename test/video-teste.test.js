@@ -60,14 +60,31 @@ test("médico, paciente com chave e acesso negado", async () => {
   try {
     const med = await (await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: { Authorization: "Bearer admin" } })).json();
     assert.equal(med.papel, "medico"); assert.ok(med.token.endsWith("true")); assert.ok(!JSON.stringify(med).includes(KEY));
-    const pac = await (await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: { "X-Teste-Chave": "k-abc-123" } })).json();
+    const sem = await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: { "X-Teste-Chave": "k-abc-123" } });
+    assert.equal(sem.status, 409, "paciente não entra sem convite aceito");
+    const P = { "X-Teste-Chave": "k-abc-123", "Content-Type": "application/json" };
+    const naoPac = await fetch(`${base}/api/admin/modo-teste/video/-3/convite`, { method: "POST", headers: P });
+    assert.equal(naoPac.status, 401, "paciente não inicia vídeo");
+    const conv = await (await fetch(`${base}/api/admin/modo-teste/video/-3/convite`, { method: "POST", headers: { Authorization: "Bearer admin" } })).json();
+    assert.equal(conv.status, "chamando");
+    const est = await (await fetch(`${base}/api/admin/modo-teste/video/-3/estado`, { headers: P })).json();
+    assert.equal(est.status, "chamando"); assert.equal(est.papel, "paciente");
+    const pac = await (await fetch(`${base}/api/admin/modo-teste/video/-3/responder`, { method: "POST", headers: P, body: JSON.stringify({ aceitar: true }) })).json();
     assert.equal(pac.papel, "paciente"); assert.ok(pac.token.endsWith("false"));
-    assert.equal(f.salas.size, 1);
-    const neg = await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: { "X-Teste-Chave": "errada" } });
+    const rec = await (await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: P })).json();
+    assert.equal(rec.papel, "paciente", "reconexão durante a chamada");
+    const fim = await (await fetch(`${base}/api/admin/modo-teste/video/-3/encerrar-video`, { method: "POST", headers: { Authorization: "Bearer admin" } })).json();
+    assert.equal(fim.status, "encerrado");
+    const depois = await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: P });
+    assert.equal(depois.status, 409, "após encerrar, paciente precisa de novo convite");
+    await fetch(`${base}/api/admin/modo-teste/video/-3/convite`, { method: "POST", headers: { Authorization: "Bearer admin" } });
+    const recusa = await (await fetch(`${base}/api/admin/modo-teste/video/-3/responder`, { method: "POST", headers: P, body: JSON.stringify({ aceitar: false }) })).json();
+    assert.equal(recusa.status, "recusado");
+        const neg = await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: { "X-Teste-Chave": "errada" } });
     assert.equal(neg.status, 401);
     const pos = await fetch(`${base}/api/admin/modo-teste/video/3/entrar`, { method: "POST", headers: { Authorization: "Bearer admin" } });
     assert.equal(pos.status, 404, "IDs positivos (atendimentos reais) nunca são aceitos");
     const del = await (await fetch(`${base}/api/admin/modo-teste/video/-3`, { method: "DELETE", headers: { Authorization: "Bearer admin" } })).json();
-    assert.equal(del.removida, true); assert.equal(f.salas.size, 0);
+    assert.equal(f.salas.size, 0);
   } finally { srv.close(); }
 });
