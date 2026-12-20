@@ -2,6 +2,7 @@
 // Não toca em fila_atendimentos, agendamentos, pagamentos, notificações ou repasses.
 // Rotas: /api/admin/modo-teste/video/*  (médico = conta administradora; paciente = chave do atendimento fictício)
 import express from "express";
+import { criarGateReviewEspecialistas } from "./review-especialistas.js";
 import pg from "pg";
 import { criarModoTeste, idInternoTeste, chavesIguais, ORIGENS_PERMITIDAS } from "./modo-teste.js";
 import { criarDailyCliente, nomeSala } from "./daily-video.js";
@@ -26,6 +27,7 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
     catch (e) { log.error("[VIDEO-TESTE] chat:", e.message); }
   }
   async function quem(req, row) {
+    if (req.reviewEspecialistas) return chavesIguais(req.get("x-teste-chave") || "",row.chave) ? { papel:"paciente", nome:row.nome, uid: "pac-teste-"+row.id } : null;
     const admin = await mt().adminDaRequisicao(req);
     if (admin && Number(row.admin_medico_id) === Number(admin.id)) return { papel: "medico", nome: admin.nome || "Médico", uid: `med-${admin.id}` };
     if (chavesIguais(req.get("x-teste-chave") || "", row.chave)) return { papel: "paciente", nome: row.nome, uid: `pac-teste-${row.id}` };
@@ -60,6 +62,10 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
     if (app.locals.__videoTesteInstalado) return;
     app.locals.__videoTesteInstalado = true;
     const json = express.json({ limit: "16kb" });
+    const review = criarGateReviewEspecialistas({poolFn});
+    const prefix = "/api/paciente/especialistas/review";
+    app.get(prefix, review, (req,res) => res.json({ok:true, enabled:true}));
+    app.use(prefix + "/video",review);
 
     app.options("/api/admin/modo-teste/video/*", (req, res) => {
       cors(req, res);
@@ -79,7 +85,7 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
       } catch (e) { log.error("[VIDEO-TESTE] diagnostico:", e.message); return res.status(502).json({ ok: false, error: "Falha ao consultar a Daily." }); }
     });
 
-    app.post("/api/admin/modo-teste/video/:id/entrar", json, async (req, res) => {
+    app.post(["/api/admin/modo-teste/video/:id/entrar", prefix + "/video/:id/entrar"], json, async (req, res) => {
       cors(req, res);
       if (limite(req)) return res.status(429).json({ ok: false, error: "Muitas tentativas. Aguarde alguns minutos." });
       try {
@@ -96,7 +102,7 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
       } catch (e) { log.error("[VIDEO-TESTE] entrar:", e.message); return res.status(e.status === 503 ? 503 : 502).json({ ok: false, error: "Não foi possível abrir a sala de vídeo." }); }
     });
 
-    app.get("/api/admin/modo-teste/video/:id/estado", async (req, res) => {
+    app.get(["/api/admin/modo-teste/video/:id/estado", prefix + "/video/:id/estado"], async (req, res) => {
       cors(req, res);
       try {
         const row = await carregar(req.params.id);
@@ -126,7 +132,7 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
       } catch (e) { log.error("[VIDEO-TESTE] convite:", e.message); return res.status(502).json({ ok: false, error: "Não foi possível iniciar a videochamada." }); }
     });
 
-    app.post("/api/admin/modo-teste/video/:id/responder", json, async (req, res) => {
+    app.post(["/api/admin/modo-teste/video/:id/responder", prefix + "/video/:id/responder"], json, async (req, res) => {
       cors(req, res);
       if (limite(req)) return res.status(429).json({ ok: false, error: "Muitas tentativas. Aguarde alguns minutos." });
       try {
