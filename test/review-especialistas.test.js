@@ -16,3 +16,30 @@ test('feature disabled by default; no DB lookup',async()=>assert.deepEqual(await
 test('requires patient JWT',async()=>{assert.equal((await run({token:false})).status,401);assert.equal((await run({tipo:'medico'})).status,401)});
 test('other patients denied; strict account identity',async()=>{assert.equal((await run({row:{...account,tel:'98911111111'}})).status,403);assert.equal((await run({row:{...account,nome:'Other'}})).status,403);assert.equal((await run({row:null})).status,403)});
 test('Review only, DB failure fails closed',async()=>{assert.equal((await run()).passed,true);assert.equal((await run({dbError:true})).status,503)});
+
+test('dedicated video routes reject non-Review even with correct test key',async()=>{
+ const {default:express}=await import('express');
+ const {criarRotasVideoTeste}=await import('../video-teste.js');
+ const oldFlag=process.env.ESPECIALISTAS_REVIEW_ENABLED,oldSecret=process.env.JWT_SECRET;
+ process.env.ESPECIALISTAS_REVIEW_ENABLED='1';process.env.JWT_SECRET=secret;
+ const row={id:3,nome:'Fictício',chave:'fake-key',admin_medico_id:9};
+ const poolFn=()=>({query:async(sql,[id])=>({rows:sql.includes('FROM pacientes')?(id===42?[account]:[]):id===3?[row]:[]})});
+ const app=express();
+ criarRotasVideoTeste({poolFn,daily:{configurado:false},modoTeste:{adminDaRequisicao:async()=>null}}).instalar(app);
+ const srv=app.listen(0);await new Promise(r=>srv.once('listening',r));
+ const base='http://127.0.0.1:'+srv.address().port+'/api/paciente/especialistas/review';
+ const header=(id,key='fake-key')=>({Authorization:'Bearer '+jwt.sign({id,tipo:'paciente'},secret),'X-Teste-Chave':key});
+ try{
+  assert.equal((await fetch(base)).status,401);
+  assert.equal((await fetch(base,{headers:header(42)})).status,200);
+  assert.equal((await fetch(base+'/video/-3/estado',{headers:header(7)})).status,403);
+  assert.equal((await fetch(base+'/video/-3/estado',{headers:header(42,'wrong')})).status,401);
+  assert.equal((await fetch(base+'/video/3/estado',{headers:header(42)})).status,404);
+  assert.equal((await fetch(base+'/video/-3/estado',{headers:header(42)})).status,200);
+  assert.equal((await fetch(base+'/video/-3/entrar',{method:'POST',headers:header(7)})).status,403);
+  assert.equal((await fetch(base+'/video/-3/responder',{method:'POST',headers:header(7)})).status,403);
+ } finally{
+   srv.close();if(oldFlag===undefined)delete process.env.ESPECIALISTAS_REVIEW_ENABLED;else process.env.ESPECIALISTAS_REVIEW_ENABLED=oldFlag;
+   if(oldSecret===undefined)delete process.env.JWT_SECRET;else process.env.JWT_SECRET=oldSecret;
+ }
+});
