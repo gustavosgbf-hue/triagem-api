@@ -46,7 +46,7 @@ export function criarDailyCliente({ apiKey = process.env.DAILY_API_KEY, fetchImp
     catch (e) { if (e.status === 404) return null; throw e; }
   }
 
-  async function criarSala(nome, { minutos = 180, geo = "sa-east-1" } = {}) {
+  async function criarSala(nome, { minutos = 180, geo = process.env.DAILY_GEO || "" } = {}) {
     const exp = Math.floor(agora() / 1000) + minutos * 60;
     const props = {
       exp,
@@ -56,8 +56,8 @@ export function criarDailyCliente({ apiKey = process.env.DAILY_API_KEY, fetchImp
       enable_knocking: false,
       enable_chat: false, // o chat clínico continua no prontuário da plataforma
       enable_screenshare: true,
-      geo,
     };
+    if (geo) props.geo = geo; // região do servidor (ex.: sa-east-1); depende do plano da Daily
     try {
       return await chamar("POST", "/rooms", { name: nome, privacy: "private", properties: props });
     } catch (e) {
