@@ -1,0 +1,45 @@
+const {chromium}=require(process.env.PW);
+const fs=require('fs'),assert=require('assert/strict');
+(async()=>{
+ const b=await chromium.launch({headless:true});
+ try{
+ const p=await b.newPage({viewport:{width:1440,height:1000}});
+ const errors=[];p.on('pageerror',e=>errors.push(e.message));
+ await p.setContent('<iframe title="V4" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" style="width:100%;height:950px;border:0"></iframe>');
+ await p.locator('iframe').evaluate((e,h)=>e.srcdoc=h,fs.readFileSync('private-preview/especialistas-v4.html','utf8'));
+ const f=p.frameLocator('iframe');
+ await f.locator('.patient-title h1').waitFor();
+ assert.equal(await f.locator('.as-mobile').count(),1);
+ await f.locator('.device-switch button').first().click();
+ assert.equal(await f.locator('.as-mobile').count(),0);
+ await f.locator('.device-switch button').last().click();
+ assert.equal(await f.locator('.as-mobile').count(),1);
+ const font=await f.locator('body').evaluate(async el=>{await el.ownerDocument.fonts.ready;return getComputedStyle(el).fontFamily});
+ assert.match(font,/Outfit/);
+ await f.locator('[data-a="sim-toggle"]').click();
+ await f.locator('[data-c="cenario"]').selectOption('expiracao');
+ await f.locator('[data-a="pov"][data-v="especialista"]').click();
+ await f.locator('.active-consultation').waitFor();
+ await f.locator('.nav [data-a="ptab"][data-v="agenda"]').click();
+ await f.locator('.active-consultation').waitFor();
+ await f.locator('.active-consultation').click();
+ await f.locator('.clinical-chat').waitFor();
+ await f.locator('.clinical-chat input[type=text]').fill('Mensagem fictícia de teste');
+ await f.locator('.chat-send').click();
+ assert.equal(await f.locator('.chat-message.out .bubble').last().innerText(),'Mensagem fictícia de teste');
+ assert.equal(await f.locator('.chat-message.out .msg-meta time').count()>0,true);
+ assert.equal(await f.locator('[aria-label="Entregue na simulação"]').count()>0,true);
+ await f.locator('input[data-chat-file]').setInputFiles({name:'documento-teste.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 test')});
+ assert.equal(await f.locator('.attachment-bubble strong').innerText(),'documento-teste.pdf');
+ await f.locator('[data-a="ptab"][data-v="perfil"]').click();
+ await f.locator('.active-consultation').waitFor();
+ await f.locator('.active-consultation').click();
+ assert.equal(await f.locator('.attachment-bubble strong').innerText(),'documento-teste.pdf');
+ await p.setViewportSize({width:390,height:844});
+ await f.locator('[data-a="pov"][data-v="paciente"]').click();
+ const hasOverflow=await f.locator('body').evaluate(el=>el.scrollWidth>el.clientWidth+2);
+ assert.equal(hasOverflow,false);
+ assert.deepEqual(errors,[]);
+ console.log('PASS: mobile/site, fonte, especialista, agenda/perfil, retorno chat, mensagem com hora e check, anexo simulado, 390px sem overflow');
+ }finally{await b.close()}
+})().catch(e=>{console.error(e);process.exit(1)});
