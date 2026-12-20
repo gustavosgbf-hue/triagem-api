@@ -236,3 +236,24 @@ test("integração: isolamento, autorização e fluxo completo", { skip: !DB && 
   const { rows } = await queryOriginal(`SELECT (SELECT COUNT(*) FROM fila_atendimentos)::int f, (SELECT COUNT(*) FROM mensagens)::int m, (SELECT prontuario FROM fila_atendimentos WHERE id=1) p`);
   assert.deepEqual(rows[0], { f: 1, m: 0, p: null });
 });
+
+test("protótipo V4 exige admin autenticado e não fica disponível para outros médicos", async (t) => {
+  const secret = "jwt-unit-test";
+  const email = "admin@example.test";
+  const pool = { query: async (sql, params) => ({ rows: /SELECT id, nome, email/.test(sql) && params[0] === 1 ? [{ id: 1, email }] : [] }) };
+  const app = express();
+  criarModoTeste({pool, jwtSecret: secret, adminEmail: email, log: {log(){}, error(){}}}).instalar(app);
+  const srv = app.listen(0);
+  t.after(() => srv.close());
+  const url = "http://127.0.0.1:" + srv.address().port + "/api/admin/modo-teste/especialistas-v4";
+  const token = (id, mail) => jwt.sign({id, email:mail, crm:"123"}, secret);
+  for (const tk of ["", token(2, "other@example.test"), token(2, email)]) {
+    const r = await fetch(url, {headers: tk ? {Authorization:"Bearer " + tk}: {}});
+    assert.equal(r.status, 403);
+    assert.equal((await r.json()).html, undefined);
+  }
+  const r = await fetch(url, {headers:{Authorization:"Bearer " + token(1,email)}});
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("cache-control"), /no-store/);
+  assert.match((await r.json()).html, /Protótipo V4/);
+});

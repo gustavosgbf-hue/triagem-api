@@ -16,6 +16,7 @@
 import express from "express";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
+import { readFile } from "node:fs/promises";
 import { ehTokenMedico } from "./auth-tokens.js";
 
 export const ADMIN_EMAIL_PADRAO = "gustavosgbf@gmail.com";
@@ -424,6 +425,12 @@ export function criarModoTeste({
     });
 
     // ---- Administração ----
+    // Protótipo estático privado: nenhuma chamada clínica e nenhum dado real.
+    app.get("/api/admin/modo-teste/especialistas-v4", rotaAdmin(async (req, res) => {
+      const html = await readFile(new URL("./private-preview/especialistas-v4.html", import.meta.url), "utf8");
+      return res.json({ ok: true, html });
+    }));
+
     app.get("/api/admin/modo-teste/estado", rotaAdmin(async (req, res, admin) => {
       return res.json({
         ok: true,
