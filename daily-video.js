@@ -52,7 +52,7 @@ export function criarDailyCliente({ apiKey = process.env.DAILY_API_KEY, fetchImp
       exp,
       eject_at_room_exp: true,
       max_participants: 2,
-      enable_prejoin_ui: true,
+      enable_prejoin_ui: false, // o paciente já aceitou o convite: entra direto
       enable_knocking: false,
       enable_chat: false, // o chat clínico continua no prontuário da plataforma
       enable_screenshare: true,
