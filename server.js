@@ -6,6 +6,7 @@ import axios from "axios";
 import Stripe from "stripe";
 import express from "express";
 import { createJuliePostcare, isJulieOptIn, isJulieOptOut, julieMessageText } from "./julie-postcare.js";
+import { resolveJulieIdentity } from "./julie-identity.js";
 import cors from "cors";
 import { google } from "googleapis";
 import pg from "pg";
@@ -14929,7 +14930,7 @@ function julieTestIntentReply(intent, previous) {
    return julieOwnerRead(t,s);
  }
 
-async function julieTestResolve(input, previous, isButton, session) {
+async function julieTestResolve(input, previous, isButton, session, identity) {
   const safety = julieTestSafety(input);
   if (safety === "urgent") return julieTestIntentReply(safety, previous);
   session ||= { verified: false, support: null, order: null };
@@ -14938,6 +14939,9 @@ async function julieTestResolve(input, previous, isButton, session) {
   if (owner) return owner;
   const admin = julieAdminTestHandle(normalized, previous, isButton, session);
   if (admin) return admin;
+  // Never interfere with a physician's conversation. Authenticated owner commands
+  // above remain accessible; patient automation below stays silent.
+  if (identity?.blockAI) return { stage: previous || "menu", reply: null };
   if (previous === "human" && !["menu","julie_menu","reiniciar"].includes(normalized)) return { stage: "human", reply: null };
   if (previous === "demo_verify" && normalized === "julie_demo_verify" && isButton) {
     session.verified = true;
@@ -14956,6 +14960,10 @@ async function julieTestResolve(input, previous, isButton, session) {
   if (intent === "pix" && previous === "payment") return julieSandboxPix(session);
   return julieTestIntentReply(intent, previous);
 }
+
+// Administrative-only summary; never disclose identity matches in a WhatsApp response.
+// Production patient access still requires the existing app/web authentication flow.
+const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
 
 // Persistent post-care outbox: internal readiness only. No message sending capability.
 const juliePostcare = createJuliePostcare(pool, {
@@ -15039,7 +15047,18 @@ app.post("/webhook", async (req, res) => {
           try {
           if (prior) await prior;
            const session = julieDemoSession(from);
-           const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session);
+           // Read-only match for the authorized test sender, never sent to the LLM.
+           // If a doctor owns any matching attendance, suppress patient automation.
+           let identity;
+           try {
+             identity = await julieIdentityLookup(message.from);
+             console.info("[JULIE_IDENTITY]", { kind: identity.kind, dependentChoice: identity.patientChoiceRequired === true, blocked: identity.blockAI });
+           } catch (error) {
+             // Fail closed on database errors: no patient-facing automation while uncertain.
+             console.warn("[JULIE_IDENTITY] unavailable", error?.code || error?.name);
+             identity = { blockAI: true };
+           }
+           const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session, identity);
           julieTestStates.set(from, state.stage);
           console.log("[JULIE_TEST] Authorized test message received.");
           if (!state.reply) continue;
