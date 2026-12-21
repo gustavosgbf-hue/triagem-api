@@ -17,7 +17,8 @@ export function criarGateReviewEspecialistas({poolFn, env = process.env}){
     try {
       const {rows} = await poolFn().query('SELECT id,nome,tel FROM pacientes WHERE id=$1 LIMIT 1',[id]);
       const p = rows[0];
-      if (!p || Number(p.id)!==id || p.nome !== 'Apple Review Patient' || phone(p.tel)!==phone(env.APP_REVIEW_PHONE || '98900000000')) return res.status(403).json({ok:false});
+      const reviewId = Number(env.APP_REVIEW_PATIENT_ID || '5');
+      if (!Number.isSafeInteger(reviewId) || reviewId <= 0 || id !== reviewId || !p || Number(p.id)!==id || phone(p.tel)!==phone(env.APP_REVIEW_PHONE || '98900000000')) return res.status(403).json({ok:false});
       req.reviewEspecialistas = true;
       return next();
     } catch { return res.status(503).json({ok:false}); }

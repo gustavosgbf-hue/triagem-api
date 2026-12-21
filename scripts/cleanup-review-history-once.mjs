@@ -51,8 +51,8 @@ try {
   await client.query(
     `UPDATE pacientes
         SET nome='App Review Patient'
-      WHERE RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)=$1`,
-    [REVIEW_PHONE],
+      WHERE RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)=$1 AND id=$2`,
+    [REVIEW_PHONE, Number(process.env.APP_REVIEW_PATIENT_ID || "5")],
   );
 
   await client.query('COMMIT');

@@ -41,8 +41,8 @@ if (process.env.DATABASE_URL) {
     await pool.query(`
       UPDATE pacientes
          SET nome='Review Patient'
-       WHERE RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)='98900000000'
-    `);
+       WHERE RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)=$1 AND id=$2
+    `, [process.env.APP_REVIEW_PHONE || '98900000000', Number(process.env.APP_REVIEW_PATIENT_ID || '5')]);
     console.log('[REVIEW-COPY] mensagens existentes e nome da conta de revisão normalizados.');
   } catch (error) {
     console.error('[REVIEW-COPY] falha ao normalizar banco:', error.message);
