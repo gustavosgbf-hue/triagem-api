@@ -14465,7 +14465,7 @@ function julieTestLink(stage, reply, title, url) {
 function julieTestReply(text, previous) {
   const input = text.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const menu = () => julieTestButtons("menu",
-    "Oi! Sou a Julie, assistente virtual da ConsultaJá24h. 💚\n\nA consulta médica online custa R$ 49,90. Como você prefere começar?\n\nSe precisar de uma pessoa, escreva HUMANO. Não envie dados reais neste teste.",
+    "Oi! Sou a Julie, assistente virtual da ConsultaJá24h. 💚\n\nA consulta médica online custa R$ 49,90. Como você prefere começar?\n\nSe já pagou ou quer acompanhar um atendimento, escreva ACOMPANHAR. Para falar com alguém, escreva HUMANO. Não envie dados reais neste teste.",
     [["julie_app","Pelo aplicativo"],["julie_site","Pelo site"],["julie_whatsapp","Continuar por aqui"]]);
   if (/^(oi+e?|ola|teste|reiniciar|menu|julie_menu)$/.test(input)) return menu();
   if (/^(humano|atendente|atendimento humano|julie_humano)$/.test(input)) {
@@ -14572,15 +14572,130 @@ function julieTestIntentReply(intent, previous) {
       [["julie_whatsapp","Iniciar consulta"],["julie_humano","Falar com alguém"],["julie_menu","Ver opções"]]);
   }
 }
-async function julieTestResolve(input, previous, isButton) {
+
+ // Test-only account fixture; never look up a patient by an unverified WhatsApp number.
+ const julieDemoAccount = Object.freeze({
+   payment: "Pagamento de teste confirmado: R$ 49,90. Não é necessário pagar novamente.",
+   status: "Atendimento fictício em fila. Nenhum médico real foi notificado.",
+   documents: "Receita fictícia ainda não disponibilizada pelo médico. Não há documento clínico neste teste.",
+   refund: "Solicitação fictícia aguardando análise humana. Nenhum estorno foi realizado."
+ });
+ const julieDemoSessions = new Map();
+ const julieTestLocks = new Map();
+ function julieDemoSession(phone) {
+   let session = julieDemoSessions.get(phone);
+   if (!session || Date.now() - session.last > 30 * 60 * 1000) {
+     session = { last: Date.now(), verified: false, support: null, order: null };
+     julieDemoSessions.set(phone, session);
+     julieTestStates.delete(phone);
+   }
+   session.last = Date.now();
+   return session;
+ }
+ function julieDemoSupport(intent, session) {
+   session.support = intent;
+   const opening = intent === "documents" ? "Poxa, sinto muito pela espera. Vou te ajudar com isso." : intent === "payment" ? "Entendi. Não precisa pagar de novo enquanto conferimos." : intent === "refund" ? "Entendo sua preocupação. Vamos conferir o que aconteceu." : "Vou conferir o andamento para você. ";
+   if (!session.verified) return julieTestButtons("demo_verify",
+     opening + "  Antes preciso validar sua identidade. Neste teste, vamos usar uma conta fictícia, sem CPF, senha ou dados pessoais.",
+     [["julie_demo_verify","Validar conta teste"],["julie_humano","Falar com alguém"],["julie_menu","Voltar"]]);
+   const detail = julieDemoAccount[intent] || julieDemoAccount.status;
+   return julieTestButtons("demo_support", "Conferi a conta fictícia. " + detail,
+     [["julie_humano","Falar com alguém"],["julie_menu","Início"]]);
+ }
+ // Dedicated sandbox only: no production token, URL, database or payment notification.
+ const JULIE_PAGBANK_SANDBOX_BASE = "https://sandbox.api.pagseguro.com";
+ const JULIE_DEMO_AMOUNT = 4990;
+ async function julieSandboxRequest(path, method, body, idempotency) {
+   const token = process.env.JULIE_PAGBANK_SANDBOX_TOKEN;
+   if (!token) throw new Error("SANDBOX_NOT_CONFIGURED");
+   const response = await fetch(JULIE_PAGBANK_SANDBOX_BASE + path, {
+     method, headers: { Authorization: "Bearer " + token, Accept: "application/json",
+       "Content-Type": "application/json", ...(idempotency ? {"x-idempotency-key": idempotency} : {}) },
+     ...(body ? { body: JSON.stringify(body) } : {}),
+     signal: AbortSignal.timeout(10000)
+   });
+   if (!response.ok) throw new Error("SANDBOX_GATEWAY_ERROR");
+   return response.json();
+ }
+ function julieSandboxCharge(order, expected) {
+   if (!order || !/^ORDE_[A-Za-z0-9-]+$/.test(order.id || "")) return null;
+   if (expected && order.id !== expected.id) return null;
+   const charges = (order.charges || []).filter(c => c.payment_method?.type === "PIX" &&
+     c.amount?.currency === "BRL" && c.amount?.value === JULIE_DEMO_AMOUNT &&
+     (!expected || c.id === expected.chargeId));
+   if (charges.length !== 1 || !/^CHAR_[A-Za-z0-9-]+$/.test(charges[0].id || "")) return null;
+   return charges[0];
+ }
+ async function julieSandboxPix(session) {
+   if (!process.env.JULIE_PAGBANK_SANDBOX_TOKEN) return julieTestButtons("pix", 
+     "Pix simulado de R$ 49,90. A homologação do PagBank ainda não tem credencial. Nenhum código pagável foi gerado.",
+     [["julie_confirm","Confirmar simulação"],["julie_menu","Cancelar"]]);
+   try {
+     if (session.order) return julieSandboxStatus(session);
+     // Keep the same key after ambiguous network failure, to avoid duplicate sandbox orders.
+     session.key ||= "julie-test-" + randomUUID();
+     const ref = session.key;
+     const order = await julieSandboxRequest("/orders", "POST", {
+       reference_id: ref,
+       customer: { name: "Julie Sandbox Teste", email: "sandbox@example.com", tax_id: "12345678909" },
+       items: [{ reference_id: "julie-demo", name: "Teste Consulta", quantity: 1, unit_amount: JULIE_DEMO_AMOUNT }],
+       charges: [{ reference_id: ref, description: "Homologação Julie — sem valor real",
+         amount: { value: JULIE_DEMO_AMOUNT, currency: "BRL" },
+         payment_method: { type: "PIX", pix: { expiration_date: new Date(Date.now() + 30*60000).toISOString() } } }]
+     }, ref);
+     const charge = julieSandboxCharge(order);
+     if (!charge || charge.status !== "WAITING" || typeof charge.qr_code?.text !== "string" || charge.qr_code.text.length > 850) throw new Error("SANDBOX_INVALID_ORDER");
+     session.order = { id: order.id, chargeId: charge.id };
+     return julieTestButtons("sandbox_pix", "Pix de HOMOLOGAÇÃO, R$ 49,90. Não use em aplicativo bancário real. Código de teste:\n\n" + charge.qr_code.text,
+       [["julie_check_pix","Verificar pagamento"],["julie_menu","Início"]]);
+   } catch (_) {
+     console.warn("[JULIE_TEST] Sandbox creation unavailable");
+     return julieTestButtons("payment","Não consegui gerar o Pix de homologação. Nenhuma cobrança de produção foi feita. Pode tentar de novo.",
+       [["julie_pix","Tentar Pix teste"],["julie_menu","Início"]]);
+   }
+ }
+ async function julieSandboxStatus(session) {
+   if (!session.order) return julieTestReply("menu","menu");
+   try {
+     const order = await julieSandboxRequest("/orders/" + encodeURIComponent(session.order.id), "GET");
+     const charge = julieSandboxCharge(order, session.order);
+     if (!charge) throw new Error("SANDBOX_INVALID_STATUS");
+     if (charge.status === "PAID" && charge.amount?.summary?.paid === JULIE_DEMO_AMOUNT &&
+       Number(charge.amount?.summary?.refunded || 0) === 0) {
+       return julieTestButtons("complete","Pagamento de homologação confirmado pelo PagBank. Nenhum atendimento real foi criado.",
+         [["julie_menu","Início"]]);
+     }
+     // Keep existing order for status checks; do not silently recreate an ambiguous payment.
+     return julieTestButtons("sandbox_pix", "O pagamento de homologação ainda não foi confirmado. Não é necessário criar outro Pix.",
+       [["julie_check_pix","Verificar pagamento"],["julie_humano","Falar com alguém"],["julie_menu","Início"]]);
+   } catch (_) {
+     console.warn("[JULIE_TEST] Sandbox status unavailable");
+     return julieTestButtons("sandbox_pix","Não consegui verificar o Pix agora. Não gere outro pagamento.",
+       [["julie_check_pix","Tentar verificar"],["julie_menu","Início"]]);
+   }
+ }
+
+async function julieTestResolve(input, previous, isButton, session) {
   const safety = julieTestSafety(input);
   if (safety === "urgent") return julieTestIntentReply(safety, previous);
+  session ||= { verified: false, support: null, order: null };
+  const normalized = input.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (previous === "human" && !["menu","julie_menu","reiniciar"].includes(normalized)) return { stage: "human", reply: null };
+  if (previous === "demo_verify" && normalized === "julie_demo_verify" && isButton) {
+    session.verified = true;
+    return julieDemoSupport(session.support, session);
+  }
+  if (previous === "payment" && ["julie_pix","pix"].includes(normalized)) return julieSandboxPix(session);
+  if (previous === "sandbox_pix" && ["julie_check_pix","verificar pagamento","paguei","ja paguei"].includes(normalized)) return julieSandboxStatus(session);
+  if (normalized === "acompanhar" || normalized === "julie_support" || normalized === "meu atendimento") return julieDemoSupport("status",session);
   const deterministic = julieTestReply(input, previous);
   if (deterministic) return deterministic;
   if (isButton) return julieTestReply("menu", previous);
   if (julieTestSensitive(input)) return { stage: previous || "menu", reply: "Por segurança, não envie dados pessoais, documentos ou links neste teste. Me diga só o que você gostaria de simular." };
   if (safety) return julieTestIntentReply(safety, previous);
   const intent = await julieClassifyTest(input, previous);
+  if (["status","payment","documents","refund"].includes(intent)) return julieDemoSupport(intent, session);
+  if (intent === "pix" && previous === "payment") return julieSandboxPix(session);
   return julieTestIntentReply(intent, previous);
 }
 
@@ -14620,7 +14735,11 @@ app.post("/webhook", async (req, res) => {
           const time = Number(message.timestamp) * 1000;
           if (!Number.isFinite(time) || now - time > 300000 || time - now > 60000) continue;
           julieTestSeen.set(message.id, now);
-          const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive");
+          if (julieTestLocks.has(from)) continue;
+           julieTestLocks.add(from);
+           try {
+           const session = julieDemoSession(from);
+           const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session);
           julieTestStates.set(from, state.stage);
           console.log("[JULIE_TEST] Authorized test message received.");
           if (!state.reply) continue;
@@ -14631,6 +14750,7 @@ app.post("/webhook", async (req, res) => {
           });
           const data = await response.json().catch(() => ({}));
           console.log("[JULIE_TEST] Send result", { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
+          } finally { release(); if (julieTestLocks.get(from) === lock) julieTestLocks.delete(from); }
         }
       }
     }
