@@ -12,7 +12,7 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import multer from "multer";
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "crypto";
+import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from "crypto";
 import rateLimit from "express-rate-limit";
 import {
   codigoErroMemed,
@@ -14727,11 +14727,103 @@ function julieTestIntentReply(intent, previous) {
    return {stage,reply:"Use INCLUIR, EXCLUIR, TODOS, REVISAR ou CANCELAR. Nenhuma ação real é executada neste teste."};
  }
 
+
+ // Real owner metrics are restricted to the verified test sender and a separate
+ // short-lived challenge delivered to the configured owner email. No clinical
+ // information, contact lists, outbound campaign actions or model tools.
+ const julieOwnerOtpRate = { from: 0, count: 0 };
+ const JULIE_OWNER_SQL = "WITH today AS (SELECT (date_trunc('day',NOW() AT TIME ZONE 'America/Fortaleza') AT TIME ZONE 'America/Fortaleza') AS start_at), paid AS (SELECT COUNT(*)::int AS pagos, COUNT(*) FILTER (WHERE customer_type='new' OR (customer_type IS NULL AND cliente_novo IS TRUE))::int AS novos, COUNT(*) FILTER (WHERE customer_type='returning')::int AS recorrentes, COUNT(*) FILTER (WHERE valor_cobrado_centavos IS NULL)::int AS sem_valor, COALESCE(SUM(valor_cobrado_centavos),0)::bigint AS bruto_centavos FROM fila_atendimentos,today WHERE pagamento_status='confirmado' AND pagamento_confirmado_em>=today.start_at AND pagamento_confirmado_em<=NOW()), backlog AS (SELECT COUNT(*) FILTER (WHERE pagamento_status='pendente' AND pagamento_metodo='pix' AND criado_em>= (NOW() - interval '24 hours')::timestamp)::int AS pix_pendentes_24h, COUNT(*) FILTER (WHERE pagamento_status='confirmado' AND status='aguardando')::int AS aguardando FROM fila_atendimentos), recent AS (SELECT COUNT(*) FILTER (WHERE LOWER(COALESCE(origem_plataforma,''))='ios')::int AS ios, COUNT(*) FILTER (WHERE LOWER(COALESCE(origem_plataforma,''))='android')::int AS android FROM fila_atendimentos WHERE pagamento_status='confirmado' AND status='encerrado' AND pagamento_confirmado_em>=NOW()-interval '15 days') SELECT * FROM paid CROSS JOIN backlog CROSS JOIN recent";
+ function julieOwnerDigest(code, nonce) {
+   return createHmac("sha256",process.env.JULIE_META_APP_SECRET).update(nonce+":"+code).digest();
+ }
+ function julieOwnerActive(s) { return Number(s.ownerUntil||0)>Date.now(); }
+ function julieOwnerClear(s) {
+   s.ownerUntil=0; s.ownerChallenge=null; s.ownerReads=null;
+ }
+ function julieOwnerMenu() {
+   return {stage:"owner_read",reply:"🔐 Julie Administração • dados reais / somente leitura\n\nPode perguntar: quanto faturamos hoje? Quantos novos pacientes? Quantos Pix pendentes? Público de avaliação.\n\nA sessão expira em 15 minutos. Digite SAIR para bloquear."};
+ }
+ async function julieOwnerStart(s) {
+   if(julieOwnerActive(s))return julieOwnerMenu();
+   const now=Date.now();
+   if(s.ownerChallenge?.expires>now&&s.ownerChallenge.attempts<5)return {stage:"owner_auth",reply:"Já enviei um código ao e-mail administrativo. Digite CODIGO seguido dos seis dígitos. Ele expira em 5 minutos."};
+   if(now-julieOwnerOtpRate.from>=3600000){julieOwnerOtpRate.from=now;julieOwnerOtpRate.count=0;}
+   if(julieOwnerOtpRate.count>=3)return {stage:"owner_auth",reply:"Limite de códigos atingido. Tente novamente mais tarde."};
+   const key=process.env.RESEND_API_KEY;
+   if(!key||!process.env.JULIE_META_APP_SECRET)return {stage:"owner_auth",reply:"Autenticação indisponível. Nenhum dado foi consultado."};
+   julieOwnerOtpRate.count++;
+   const code=String(randomInt(0,1000000)).padStart(6,"0");
+   const nonce=randomUUID();
+   try{
+     const response=await fetch("https://api.resend.com/emails",{
+       method:"POST",headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
+       body:JSON.stringify({from:RESEND_DEFAULT_FROM,to:[ADMIN_MEDICO_EMAIL],subject:"Julie — código de acesso administrativo",
+         text:"Código temporário da Julie: "+code+"\nVálido por 5 minutos. Use somente na conversa que você iniciou com a Julie no WhatsApp. Se não solicitou, ignore. Nenhum paciente será contatado."}),
+       signal:AbortSignal.timeout(10000)
+     });
+     if(!response.ok)throw new Error("email_not_accepted");
+     s.ownerChallenge={digest:julieOwnerDigest(code,nonce),nonce,expires:Date.now()+300000,attempts:0};
+     console.log("[JULIE_OWNER] Authentication challenge accepted by email provider");
+     return {stage:"owner_auth",reply:"🔐 Enviei um código ao e-mail administrativo. Digite CODIGO seguido dos seis dígitos. Válido por 5 minutos."};
+   }catch(_){
+     s.ownerChallenge=null;console.warn("[JULIE_OWNER] Authentication delivery unavailable");
+     return {stage:"owner_auth",reply:"Não consegui enviar o código. Nenhum dado foi consultado. Tente ADMIN REAL mais tarde."};
+   }
+ }
+ function julieOwnerVerify(s,code) {
+   const c=s.ownerChallenge;
+   if(!c||c.expires<=Date.now()||c.attempts>=5){s.ownerChallenge=null;return {stage:"owner_auth",reply:"Código expirado ou bloqueado. Digite ADMIN REAL para solicitar outro."};}
+   c.attempts++;
+   if(!timingSafeEqual(c.digest,julieOwnerDigest(code,c.nonce))){
+     if(c.attempts>=5)s.ownerChallenge=null;
+     return {stage:"owner_auth",reply:"Código incorreto. Tente de novo ou solicite outro após o bloqueio."};
+   }
+   s.ownerChallenge=null;s.ownerUntil=Date.now()+900000;s.ownerReads={start:Date.now(),count:0};
+   console.log("[JULIE_OWNER] Read-only session verified");
+   return julieOwnerMenu();
+ }
+ async function julieOwnerRead(t,s) {
+   if(!julieOwnerActive(s))return {stage:"owner_auth",reply:"Sessão expirada. Digite ADMIN REAL para autenticar novamente."};
+   const audience=/avaliac|elegivel|elegive|publico|ultimos 15 dias/.test(t);
+   const metrics=/fatur|receita|pagamento|pagantes|novos|recorr|pix|fila|aguardando|resumo|hoje|dados reais/.test(t);
+   if(!audience&&!metrics)return {stage:"owner_read",reply:"Posso consultar indicadores agregados de hoje, Pix pendentes, fila ou público potencial de avaliação. Não faço alterações nem disparos."};
+   const now=Date.now();if(!s.ownerReads||now-s.ownerReads.start>=60000)s.ownerReads={start:now,count:0};
+   if(s.ownerReads.count>=6)return {stage:"owner_read",reply:"Limite de consultas por minuto. Aguarde um pouco."};s.ownerReads.count++;
+   try{
+     const {rows}=await pool.query({text:JULIE_OWNER_SQL,query_timeout:5000});
+     const r=rows[0];if(!r)throw Error("empty_result");
+     const num=k=>Number(r[k]||0);
+     const fmt=new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
+     const summary="📊 ConsultaJá24h • hoje (Fortaleza)\nPagamentos confirmados: "+num("pagos")+"\nMarcados como novos: "+num("novos")+"\nMarcados como recorrentes: "+num("recorrentes")+"\nReceita bruta registrada: "+fmt.format(num("bruto_centavos")/100)+
+       (num("sem_valor")?"\nPagamentos sem valor registrado: "+num("sem_valor"):"")+"\nPix pendentes criados nas últimas 24h: "+num("pix_pendentes_24h")+"\nNa fila aguardando médico: "+num("aguardando")+"\n\nFonte: fila de atendimentos; não inclui outros módulos nem deduz estornos, taxas ou repasses.";
+     const candidates="📋 Público potencial • últimos 15 dias\nAtendimentos pagos e encerrados com origem iOS: "+num("ios")+"\nAndroid: "+num("android")+"\nTotal de registros: "+(num("ios")+num("android"))+"\n\nNão são destinatários elegíveis confirmados: pode haver pacientes repetidos, consentimento ausente ou solicitações em aberto. Nenhum contato foi selecionado.";
+     console.log("[JULIE_OWNER] Aggregate read", {kind:audience?"audience":"daily"});
+     return {stage:"owner_read",reply:audience?candidates:summary};
+   }catch(_){console.warn("[JULIE_OWNER] Aggregate unavailable");return {stage:"owner_read",reply:"Não consegui consultar os indicadores agora. Não vou inventar números. Tente novamente."};}
+ }
+ async function julieOwnerHandle(t,stage,button,s) {
+   const active=String(stage||"").startsWith("owner_");
+   if(["admin real","administracao real","julie admin real"].includes(t))return julieOwnerStart(s);
+   if(!active)return null;
+   if(["sair","menu","julie_menu","recepcao","admin","administracao"].includes(t)){
+     julieOwnerClear(s);
+     return t==="admin"||t==="administracao"?julieAdminTestMenu():julieTestReply("menu","menu");
+   }
+   if(stage==="owner_auth"){
+     const m=/^(?:codigo\s+)?(\d{6})$/.exec(t);
+     return m&&!button?julieOwnerVerify(s,m[1]):{stage:"owner_auth",reply:"Digite CODIGO e os seis dígitos recebidos no e-mail, ou ADMIN REAL para solicitar acesso."};
+   }
+   if(button)return {stage:"owner_read",reply:"Digite uma pergunta sobre os indicadores. Para sair, digite SAIR."};
+   return julieOwnerRead(t,s);
+ }
+
 async function julieTestResolve(input, previous, isButton, session) {
   const safety = julieTestSafety(input);
   if (safety === "urgent") return julieTestIntentReply(safety, previous);
   session ||= { verified: false, support: null, order: null };
   const normalized = input.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const owner = await julieOwnerHandle(normalized, previous, isButton, session);
+  if (owner) return owner;
   const admin = julieAdminTestHandle(normalized, previous, isButton, session);
   if (admin) return admin;
   if (previous === "human" && !["menu","julie_menu","reiniciar"].includes(normalized)) return { stage: "human", reply: null };
