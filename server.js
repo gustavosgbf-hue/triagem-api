@@ -14954,6 +14954,166 @@ async function julieTestResolve(input, previous, isButton, session) {
   return julieTestIntentReply(intent, previous);
 }
 
+// Julie marketing: explicit opt-in only; no sender or automatic scheduler enabled.
+async function julieMarketingSchema() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS julie_marketing_consent (
+    phone_key text PRIMARY KEY, allowed boolean NOT NULL DEFAULT false,
+    source text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+  )`);
+}
+async function julieMarketingOptOut(phone) {
+  await julieMarketingSchema();
+  await pool.query(`INSERT INTO julie_marketing_consent(phone_key,allowed,source)
+    VALUES ($1,false,'whatsapp_optout') ON CONFLICT(phone_key) DO UPDATE
+    SET allowed=false,source='whatsapp_optout',updated_at=now()`, [phone]);
+}
+function julieMarketingIsOptOut(input) {
+  return ["não receber mensagens","nao receber mensagens","julie_optout","parar mensagens"].includes(String(input).trim().toLowerCase());
+}
+// Read-only candidate preview; never sends or queues messages.
+// Renewals excluded until document-delivery state is verified.
+async function julieMarketingPreview() {
+  await julieMarketingSchema();
+  return (await pool.query(`SELECT f.id, f.origem_plataforma, f.encerrado_em
+    FROM fila_atendimentos f
+    WHERE f.status='encerrado' AND f.pagamento_status='confirmado'
+      AND f.tipo NOT LIKE 'renovacao_%'
+      AND f.encerrado_em BETWEEN now()-interval '1 day' AND now()-interval '30 minutes'
+      AND EXISTS (SELECT 1 FROM julie_marketing_consent c
+        WHERE c.allowed=true AND c.phone_key = CASE
+          WHEN regexp_replace(f.tel,'[^0-9]','','g') ~ '^55[0-9]{2}9[0-9]{8} !== "true") return res.sendStatus(200);
+  const secret = process.env.JULIE_META_APP_SECRET;
+  const allowed = julieTestNormalizePhone(process.env.JULIE_TEST_PHONE);
+  const senderId = process.env.JULIE_PHONE_NUMBER_ID;
+  const token = process.env.JULIE_WHATSAPP_TOKEN || process.env.WHATSAPP_TOKEN;
+  if (!secret || !allowed || !senderId || !token) {
+    console.warn("[JULIE_TEST] Missing configuration; disabled.");
+    return res.sendStatus(503);
+  }
+  const header = req.get("x-hub-signature-256") || "";
+  if (!Buffer.isBuffer(req.julieRawBody) || !/^sha256=[a-f0-9]{64}$/i.test(header)) return res.sendStatus(403);
+  const expected = createHmac("sha256", secret).update(req.julieRawBody).digest();
+  if (!timingSafeEqual(expected, Buffer.from(header.slice(7), "hex"))) return res.sendStatus(403);
+  res.sendStatus(200);
+
+  if (req.body?.object !== "whatsapp_business_account") return;
+  try {
+    for (const entry of req.body.entry || []) {
+      for (const change of entry.changes || []) {
+        const value = change.value;
+        if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
+        for (const message of value.messages || []) {
+          const input = message.type === "text" ? message.text?.body :
+            message.type === "interactive" && message.interactive?.type === "button_reply" ?
+              message.interactive.button_reply?.id : message.type === "button" ? (message.button?.payload || message.button?.text) : null;
+          if (!message.id || typeof input !== "string") continue;
+          const from = julieTestNormalizePhone(message.from);
+          if (from && process.env.JULIE_MARKETING_OPTOUT_ENABLED === "true" && julieMarketingIsOptOut(input)) {
+            await julieMarketingOptOut(from);
+            continue;
+          }
+          if (!from || from !== allowed) continue;
+          const now = Date.now();
+          // Scope replay protection to test traffic; expire after 24h and bound memory.
+          for (const [id, time] of julieTestSeen) if (now - time > 86400000) julieTestSeen.delete(id);
+          if (julieTestSeen.has(message.id) || julieTestSeen.size >= 2000) continue;
+          const time = Number(message.timestamp) * 1000;
+          if (!Number.isFinite(time) || now - time > 300000 || time - now > 60000) continue;
+          julieTestSeen.set(message.id, now);
+          const prior = julieTestLocks.get(from);
+          let release;
+          const lock = new Promise(resolve => { release = resolve; });
+          julieTestLocks.set(from, lock);
+          try {
+          if (prior) await prior;
+           const session = julieDemoSession(from);
+           const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session);
+          julieTestStates.set(from, state.stage);
+          console.log("[JULIE_TEST] Authorized test message received.");
+          if (!state.reply) continue;
+          const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: message.from, ...(state.interactive ? { type: "interactive", interactive: state.interactive } : { type: "text", text: { body: state.reply } }) })
+          });
+          const data = await response.json().catch(() => ({}));
+          console.log("[JULIE_TEST] Send result", { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
+          } finally { release(); if (julieTestLocks.get(from) === lock) julieTestLocks.delete(from); }
+        }
+      }
+    }
+  } catch (error) {
+    console.warn("[JULIE_TEST] Processing error", { name: error?.name || "Error" });
+  }
+});
+
+          THEN substring(regexp_replace(f.tel,'[^0-9]','','g'),1,4)||substring(regexp_replace(f.tel,'[^0-9]','','g'),6)
+          WHEN regexp_replace(f.tel,'[^0-9]','','g') ~ '^55[0-9]{10} !== "true") return res.sendStatus(200);
+  const secret = process.env.JULIE_META_APP_SECRET;
+  const allowed = julieTestNormalizePhone(process.env.JULIE_TEST_PHONE);
+  const senderId = process.env.JULIE_PHONE_NUMBER_ID;
+  const token = process.env.JULIE_WHATSAPP_TOKEN || process.env.WHATSAPP_TOKEN;
+  if (!secret || !allowed || !senderId || !token) {
+    console.warn("[JULIE_TEST] Missing configuration; disabled.");
+    return res.sendStatus(503);
+  }
+  const header = req.get("x-hub-signature-256") || "";
+  if (!Buffer.isBuffer(req.julieRawBody) || !/^sha256=[a-f0-9]{64}$/i.test(header)) return res.sendStatus(403);
+  const expected = createHmac("sha256", secret).update(req.julieRawBody).digest();
+  if (!timingSafeEqual(expected, Buffer.from(header.slice(7), "hex"))) return res.sendStatus(403);
+  res.sendStatus(200);
+
+  if (req.body?.object !== "whatsapp_business_account") return;
+  try {
+    for (const entry of req.body.entry || []) {
+      for (const change of entry.changes || []) {
+        const value = change.value;
+        if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
+        for (const message of value.messages || []) {
+          const input = message.type === "text" ? message.text?.body :
+            message.type === "interactive" && message.interactive?.type === "button_reply" ?
+              message.interactive.button_reply?.id : null;
+          if (!message.id || typeof input !== "string") continue;
+          const from = julieTestNormalizePhone(message.from);
+          if (!from || from !== allowed) continue;
+          const now = Date.now();
+          // Scope replay protection to test traffic; expire after 24h and bound memory.
+          for (const [id, time] of julieTestSeen) if (now - time > 86400000) julieTestSeen.delete(id);
+          if (julieTestSeen.has(message.id) || julieTestSeen.size >= 2000) continue;
+          const time = Number(message.timestamp) * 1000;
+          if (!Number.isFinite(time) || now - time > 300000 || time - now > 60000) continue;
+          julieTestSeen.set(message.id, now);
+          const prior = julieTestLocks.get(from);
+          let release;
+          const lock = new Promise(resolve => { release = resolve; });
+          julieTestLocks.set(from, lock);
+          try {
+          if (prior) await prior;
+           const session = julieDemoSession(from);
+           const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session);
+          julieTestStates.set(from, state.stage);
+          console.log("[JULIE_TEST] Authorized test message received.");
+          if (!state.reply) continue;
+          const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: message.from, ...(state.interactive ? { type: "interactive", interactive: state.interactive } : { type: "text", text: { body: state.reply } }) })
+          });
+          const data = await response.json().catch(() => ({}));
+          console.log("[JULIE_TEST] Send result", { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
+          } finally { release(); if (julieTestLocks.get(from) === lock) julieTestLocks.delete(from); }
+        }
+      }
+    }
+  } catch (error) {
+    console.warn("[JULIE_TEST] Processing error", { name: error?.name || "Error" });
+  }
+});
+
+          THEN regexp_replace(f.tel,'[^0-9]','','g') ELSE NULL END)
+    ORDER BY f.encerrado_em DESC LIMIT 100`)).rows;
+}
+
 app.post("/webhook", async (req, res) => {
   if (process.env.JULIE_TEST_MODE !== "true") return res.sendStatus(200);
   const secret = process.env.JULIE_META_APP_SECRET;
