@@ -193,6 +193,20 @@ const r2 = new S3Client({
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 const app = express();
+ 
+// Julie: public review redirect, no patient identifiers or message dispatch.
+app.get("/avaliar", (req, res) => {
+  const ios = "https://apps.apple.com/br/app/id6803718849?action=write-review";
+  const android = "https://play.google.com/store/apps/details?id=com.consultaja24h.app&showAllReviews=true";
+  const ua = String(req.get("user-agent") || "");
+  res.set("Cache-Control", "no-store");
+  res.set("Referrer-Policy", "no-referrer");
+  res.set("Vary", "User-Agent");
+  if (/android/i.test(ua)) return res.redirect(302, android);
+  if (/iPhone|iPad|iPod/i.test(ua)) return res.redirect(302, ios);
+  return res.type("html").send('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Avaliar ConsultaJá24h</title><body style="font:18px system-ui;padding:32px;max-width:480px;margin:auto"><h1>ConsultaJá24h</h1><p>Escolha sua loja para compartilhar sua experiência.</p><p><a href="'+ios+'">Avaliar na App Store</a></p><p><a href="'+android+'">Avaliar no Google Play</a></p></body></html>');
+});
+
 app.set("trust proxy", 1); // Render passa IP real via X-Forwarded-For
 app.use(cors({
   origin: [
