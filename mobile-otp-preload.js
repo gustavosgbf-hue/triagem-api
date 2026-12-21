@@ -31,6 +31,7 @@ const APP_REVIEW_PHONE = process.env.APP_REVIEW_PHONE || '98900000000';
 const LEGACY_APP_REVIEW_PHONE = '98991344646';
 const APP_REVIEW_CODE = '246810';
 const APP_REVIEW_NAME = 'Apple Review Patient';
+const APP_REVIEW_PATIENT_ID = Number(process.env.APP_REVIEW_PATIENT_ID || '5');
 const JSON_BODY = express.json({ limit: '32kb' });
 // These routes are installed before the application's global middleware.
 function otpWebCors(req, res, next) {
@@ -173,6 +174,17 @@ async function assertSendRate(phone) {
 }
 
 async function findPatientByPhone(phone) {
+  // O número sintético é reservado a uma única conta, mesmo se houver registros legados duplicados.
+  if (phone === APP_REVIEW_PHONE) {
+    if (!Number.isSafeInteger(APP_REVIEW_PATIENT_ID) || APP_REVIEW_PATIENT_ID <= 0) throw new Error('Conta Review não configurada');
+    const result = await pool.query(
+      `SELECT id, nome, email, cpf, tel FROM pacientes
+        WHERE id=$1 AND RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)=$2 LIMIT 1`,
+      [APP_REVIEW_PATIENT_ID, phone],
+    );
+    if (!result.rows[0]) throw new Error('Conta Review indisponível');
+    return result.rows[0];
+  }
   const result = await pool.query(
     `SELECT id, nome, email, cpf, tel
        FROM pacientes
@@ -275,8 +287,8 @@ async function createChallenge({ phone, email, cpf = '', name = '', canal = 'ema
     // without a stale demo consultation blocking the reviewer.
     await pool.query(
       `UPDATE pacientes SET nome=$2
-         WHERE RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)=$1`,
-      [APP_REVIEW_PHONE, APP_REVIEW_NAME],
+         WHERE RIGHT(regexp_replace(COALESCE(tel,''), '\\D', '', 'g'), 11)=$1 AND id=$3`,
+      [APP_REVIEW_PHONE, APP_REVIEW_NAME, APP_REVIEW_PATIENT_ID],
     ).catch(() => {});
     await pool.query(
       `UPDATE fila_atendimentos f
@@ -656,6 +668,7 @@ function installMobileOtpRoutes(app) {
         : await ensurePatient(dadosPaciente);
 
       if (normalizePhone(challenge.telefone) === APP_REVIEW_PHONE) {
+        if (Number(patient.id) !== APP_REVIEW_PATIENT_ID) return res.status(403).json({ok:false,error:'Conta Review indisponível'});
         await pool.query('UPDATE pacientes SET nome=$2 WHERE id=$1', [patient.id, APP_REVIEW_NAME]);
         patient.nome = APP_REVIEW_NAME;
       }
