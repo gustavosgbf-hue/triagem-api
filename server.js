@@ -14675,11 +14675,65 @@ function julieTestIntentReply(intent, previous) {
    }
  }
 
+
+ // Isolated administrative demo: synthetic recipients, no database or dispatch.
+ function julieAdminTestMenu() {
+   return julieTestButtons("admin_menu","Julie Administração • MODO TESTE\n\nPrepare uma campanha fictícia de avaliações para revisar.",
+     [["julie_admin_prepare","Preparar campanha"],["julie_menu","Voltar recepção"]]);
+ }
+ function julieAdminTestPreview(d) {
+   const items=Array.from({length:d.count},(_,i)=>(d.selected.includes(i+1)?"✅ ":"⬜ ")+(i+1)+". Paciente teste "+String(i+1).padStart(2,"0")+" · "+(i%2?"Android":"iOS")+" · há "+(1+i%15)+"d");
+   return {stage:"admin_review",reply:"Campanha fictícia de avaliações\nSelecionados: "+d.selected.length+"/"+d.count+"\n\n"+items.join("\n")+
+     "\n\nDigite INCLUIR 1,3 ou EXCLUIR 2,4. TODOS seleciona a lista fictícia. REVISAR mostra a mensagem. CANCELAR desiste. Nenhum envio real."};
+ }
+ function julieAdminTestHandle(t,stage,button,session) {
+   const active=String(stage||"").startsWith("admin_");
+   const prep=/^(?:julie[ ,]+)?(?:prepara|prepare|preparar|criar)(?: uma)? campanha(?: de avaliacoes)?(?: (?:para|com|de) (\d{1,3})(?: pacientes(?: recentes)?)?)?[.!]?$/.exec(t);
+   if(["admin","administracao","julie admin","modo administrador"].includes(t)){
+     session.adminDraft=null;return julieAdminTestMenu();
+   }
+   if(prep||(active&&t==="julie_admin_prepare"&&button)){
+     const count=prep?.[1]?Number(prep[1]):25;
+     if(!Number.isInteger(count)||count<1||count>25)return {stage:active?stage:"admin_menu",reply:"No teste, prepare entre 1 e 25 pacientes fictícios."};
+     session.adminDraft={count,selected:[],state:"draft",confirm:null};
+     return julieAdminTestPreview(session.adminDraft);
+   }
+   if(!active)return null;
+   if(["menu","julie_menu","recepcao"].includes(t)){session.adminDraft=null;return julieTestReply("menu","menu");}
+   if(["cancelar","julie_admin_cancel"].includes(t)){session.adminDraft=null;return {stage:"admin_menu",reply:"Campanha fictícia cancelada. Nenhuma mensagem enviada. Digite ADMIN para recomeçar."};}
+   const d=session.adminDraft;
+   if(!d||d.state==="approved")return {stage:"admin_menu",reply:"Não há campanha pendente. Digite ADMIN para preparar uma nova."};
+   if(t==="editar"||(t==="julie_admin_edit"&&button)){d.state="draft";d.confirm=null;return julieAdminTestPreview(d);}
+   if(t==="revisar"){
+     if(!d.selected.length)return {stage:"admin_review",reply:"Selecione ao menos um destinatário fictício. Ex.: INCLUIR 1,3."};
+     d.state="review";d.confirm=randomUUID();
+     return julieTestButtons("admin_confirm","Revisão final • MODO TESTE\nDestinatários: "+d.selected.length+"\nIDs fictícios: "+d.selected.join(", ")+"\n\nMensagem:\nOi! Sou a Julie, da ConsultaJá24h. Sua opinião sobre nosso aplicativo é importante para nós. Se quiser, compartilhe sua experiência na loja. Obrigada! 💚\n\nA aprovação registra apenas uma simulação.",
+       [["julie_admin_approve_"+d.confirm,"Aprovar simulação"],["julie_admin_edit","Editar seleção"],["julie_admin_cancel","Cancelar"]]);
+   }
+   if(d.state==="review"&&button&&t==="julie_admin_approve_"+d.confirm){
+     d.state="approved";d.confirm=null;
+     console.log("[JULIE_TEST] Owner campaign simulation approved",{selected:d.selected.length,count:d.count});
+     return {stage:"admin_done",reply:"✅ Simulação aprovada para "+d.selected.length+" destinatários fictícios. Nenhuma mensagem foi disparada. Digite ADMIN para outra campanha."};
+   }
+   if(t==="todos"||/^(incluir|excluir)\s+\d+(?:\s*,\s*\d+)*$/.test(t)){
+     const command=t==="todos"?"incluir":t.split(/\s+/)[0];
+     const ids=t==="todos"?Array.from({length:d.count},(_,i)=>i+1):t.replace(/^(incluir|excluir)\s+/,"").split(",").map(Number);
+     if(ids.some(n=>!Number.isInteger(n)||n<1||n>d.count))return {stage,reply:"Há um número fora da lista. Confira os IDs."};
+     const chosen=new Set(d.selected);
+     for(const id of ids)command==="incluir"?chosen.add(id):chosen.delete(id);
+     d.selected=[...chosen].sort((a,b)=>a-b);d.state="draft";d.confirm=null;
+     return julieAdminTestPreview(d);
+   }
+   return {stage,reply:"Use INCLUIR, EXCLUIR, TODOS, REVISAR ou CANCELAR. Nenhuma ação real é executada neste teste."};
+ }
+
 async function julieTestResolve(input, previous, isButton, session) {
   const safety = julieTestSafety(input);
   if (safety === "urgent") return julieTestIntentReply(safety, previous);
   session ||= { verified: false, support: null, order: null };
   const normalized = input.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const admin = julieAdminTestHandle(normalized, previous, isButton, session);
+  if (admin) return admin;
   if (previous === "human" && !["menu","julie_menu","reiniciar"].includes(normalized)) return { stage: "human", reply: null };
   if (previous === "demo_verify" && normalized === "julie_demo_verify" && isButton) {
     session.verified = true;
@@ -14735,9 +14789,12 @@ app.post("/webhook", async (req, res) => {
           const time = Number(message.timestamp) * 1000;
           if (!Number.isFinite(time) || now - time > 300000 || time - now > 60000) continue;
           julieTestSeen.set(message.id, now);
-          if (julieTestLocks.has(from)) continue;
-           julieTestLocks.add(from);
-           try {
+          const prior = julieTestLocks.get(from);
+          let release;
+          const lock = new Promise(resolve => { release = resolve; });
+          julieTestLocks.set(from, lock);
+          try {
+          if (prior) await prior;
            const session = julieDemoSession(from);
            const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session);
           julieTestStates.set(from, state.stage);
