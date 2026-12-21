@@ -9,6 +9,7 @@ function fakePool(consented = false) {
     calls,
     async query(sql,p){ calls.push({sql,p});
       if (sql.includes("SELECT 1 FROM julie_marketing_consent")) return {rowCount:consented?1:0, rows:consented?[{one:1}]:[]};
+      if (sql.includes("WHERE cpf=$1")) return {rowCount:0,rows:[]};
       if (sql.includes("RETURNING q.id")) return {rowCount:0,rows:[]};
       return {rowCount:1,rows:[]};
     },
@@ -44,13 +45,13 @@ test("no verified optin means no queued communications",async()=>{
   assert.equal(result.queued,false);
   assert.equal(pool.calls.some(c=>c.sql.includes("INSERT INTO julie_followup_queue")),false);
 });
-test("with verified optin queues review in ten minutes and services in four days, no API send",async()=>{
+test("with verified optin queues review in ten minutes and services in three days, no API send",async()=>{
   const pool=fakePool(true);const worker=createJuliePostcare(pool);
   const result=await worker.schedule(completed);
   assert.equal(result.queued,true);
   const insert=pool.calls.find(c=>c.sql.includes("INSERT INTO julie_followup_queue"));
   assert.match(insert.sql,/interval '10 minutes'/);
-  assert.match(insert.sql,/interval '4 days'/);
+  assert.match(insert.sql,/interval '3 days'/);
   assert.match(insert.sql,/ON CONFLICT\(atendimento_id,event_kind\) DO NOTHING/);
   assert.deepEqual(insert.p,["101","559891344646","review_app"]);
 });

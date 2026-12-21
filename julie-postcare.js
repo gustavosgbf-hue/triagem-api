@@ -93,7 +93,7 @@ export function createJuliePostcare(pool, { queueEnabled = true, scanMs = 60000 
   }
   async function schedule(at) {
     if (!queueEnabled) return { queued: false, reason: "disabled" };
-    const primary = eligibleClosure(at);
+    let primary = eligibleClosure(at);
     const phoneKey = normalizeJuliePhone(at?.tel);
     if (!primary || !phoneKey || !at?.id) return { queued: false, reason: "ineligible" };
     await ensureSchema();
@@ -101,8 +101,14 @@ export function createJuliePostcare(pool, { queueEnabled = true, scanMs = 60000 
     const consent = await pool.query(`SELECT 1 FROM julie_marketing_consent
       WHERE phone_key=$1 AND allowed=true AND evidence_ref IS NOT NULL AND length(trim(evidence_ref))>0`, [phoneKey]);
     if (!consent.rowCount) return { queued: false, reason: "no_verified_optin" };
+    if (primary === "install_app") {
+      const history = await pool.query(`SELECT 1 FROM fila_atendimentos
+        WHERE cpf=$1 AND lower(origem_plataforma) IN ('ios','android')
+          AND pagamento_status='confirmado' AND status='encerrado' LIMIT 1`, [at.cpf]);
+      if (history.rowCount && String(at.cpf ?? '').replace(/[^0-9]/g,'').length === 11) primary = "review_app";
+    }
     await pool.query(`INSERT INTO julie_followup_queue(atendimento_id,phone_key,event_kind,due_at)
-      VALUES ($1,$2,$3,now()+interval '10 minutes'), ($1,$2,'services',now()+interval '4 days')
+      VALUES ($1,$2,$3,now()+interval '10 minutes'), ($1,$2,'services',now()+interval '3 days')
       ON CONFLICT(atendimento_id,event_kind) DO NOTHING`, [String(at.id), phoneKey, primary]);
     return { queued: true };
   }

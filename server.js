@@ -14967,7 +14967,7 @@ app.get("/api/admin/julie/postcare", checkAdmin, async (_req, res) => {
     res.json({
       ok: true, dispatchEnabled: false,
       queueEnabled: process.env.JULIE_POSTCARE_QUEUE_ENABLED !== "false",
-      timing: { postConsultMinutes: 10, servicesDays: 4 },
+      timing: { postConsultMinutes: 10, servicesDays: 3 },
       groups: await juliePostcare.stats()
     });
   } catch (error) {
