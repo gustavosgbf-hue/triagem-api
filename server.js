@@ -12,7 +12,7 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import multer from "multer";
-import { createHash, randomUUID, timingSafeEqual } from "crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "crypto";
 import rateLimit from "express-rate-limit";
 import {
   codigoErroMemed,
@@ -265,7 +265,7 @@ app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async
   }
 });
 
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: "1mb", verify: (req, res, buf) => { if (req.path === "/webhook") req.julieRawBody = Buffer.from(buf); } }));
 
 // Stripe para agendamentos: valor sempre obtido da reserva, nunca do cliente.
 async function confirmarStripeAgendamento(session) {
@@ -14436,95 +14436,93 @@ Histórico: [resumo breve da queixa]`;
   return { pixText: qr.text, atendimentoId };
 }
 
+// Julie is intentionally isolated from production care and billing during coexistence testing.
+// A separate sender ID leaves the pre-existing WhatsApp integrations untouched.
+const julieTestSeen = new Map();
+const julieTestStates = new Map();
+
+function julieTestNormalizePhone(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  // Meta may omit the Brazilian mobile ninth digit in wa_id.
+  if (/^55\d{2}9\d{8}$/.test(digits)) return digits.slice(0, 4) + digits.slice(5);
+  return /^55\d{10}$/.test(digits) ? digits : "";
+}
+
+function julieTestReply(text, previous) {
+  const input = text.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (/^(oi|ola|teste|reiniciar|menu)$/.test(input)) {
+    return { stage: "menu", reply: "Oi! Sou a Julie, da ConsultaJá24h. 🟢 MODO TESTE\n\n1. Simular consulta online\n2. Simular pagamento Pix\n3. Atendimento humano\n\nDigite uma opção. Não envie dados pessoais ou clínicos reais." };
+  }
+  if (input === "3" || /humano|atendente/.test(input)) {
+    return { stage: "human", reply: "Certo! Simulação de transferência para atendimento humano. Nenhum paciente ou médico foi acionado. Digite MENU para voltar." };
+  }
+  if (previous === "human") return { stage: "human", reply: null };
+  if (previous === "consult" && (input === "1" || input === "whatsapp")) {
+    return { stage: "consult", reply: "Combinado! Vamos simular o atendimento pelo WhatsApp. Digite PIX para simular o pagamento." };
+  }
+  if (previous === "consult" && (input === "2" || input === "site")) {
+    return { stage: "menu", reply: "Simulação de encaminhamento para o site: https://consultaja24h.com.br/consulta. Não foi criada nenhuma consulta." };
+  }
+  if (input === "1" || /consulta/.test(input)) {
+    return { stage: "consult", reply: "🧪 Consulta simulada de R$49,90. Você prefere continuar por aqui ou pelo site?\n1. WhatsApp\n2. Site\nDigite PIX para simular pagamento. Nenhum atendimento real será criado." };
+  }
+  if (input === "2" || /pix/.test(input)) {
+    return { stage: "pix", reply: "🧪 Pix simulado de R$49,90. Nenhuma cobrança foi criada. Este teste não envia código pagável. Digite CONFIRMAR para simular a confirmação." };
+  }
+  if (input === "confirmar" && previous === "pix") {
+    return { stage: "menu", reply: "✅ Pagamento SIMULADO confirmado! O fluxo terminaria com o encaminhamento para o atendimento. Nenhum médico, banco ou prontuário foi acionado." };
+  }
+  return { stage: previous || "menu", reply: "Recebi sua mensagem no modo teste. Digite MENU para ver as opções ou PIX para simular o pagamento." };
+}
+
 app.post("/webhook", async (req, res) => {
-  const body = req.body;
+  if (process.env.JULIE_TEST_MODE !== "true") return res.sendStatus(200);
+  const secret = process.env.JULIE_META_APP_SECRET;
+  const allowed = julieTestNormalizePhone(process.env.JULIE_TEST_PHONE);
+  const senderId = process.env.JULIE_PHONE_NUMBER_ID;
+  const token = process.env.JULIE_WHATSAPP_TOKEN || process.env.WHATSAPP_TOKEN;
+  if (!secret || !allowed || !senderId || !token) {
+    console.warn("[JULIE_TEST] Missing configuration; disabled.");
+    return res.sendStatus(503);
+  }
+  const header = req.get("x-hub-signature-256") || "";
+  if (!Buffer.isBuffer(req.julieRawBody) || !/^sha256=[a-f0-9]{64}$/i.test(header)) return res.sendStatus(403);
+  const expected = createHmac("sha256", secret).update(req.julieRawBody).digest();
+  if (!timingSafeEqual(expected, Buffer.from(header.slice(7), "hex"))) return res.sendStatus(403);
   res.sendStatus(200);
 
+  if (req.body?.object !== "whatsapp_business_account") return;
   try {
-    const message = body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
-    if (!message) return;
-
-    const from = message.from;
-    const text = message.text?.body;
-    if (!text) return;
-
-    console.log("[JULIE] De:", from, "→", text);
-
-    const estado = estadoJulie[from];
-
-    if (estado && estado.etapa === "sintomas") {
-      estado.mensagens.push({ role: "user", content: text });
-      estado.etapa = "dados";
-      appendToSheet("Julie", [new Date().toISOString(), from, "imediata", "sintomas", ""]).catch(() => {});
-      await sendWhatsAppMessage(from, "Perfeito. Agora me envia seu nome completo e CPF pra liberar seu atendimento.");
-      return;
-    }
-
-    if (estado && estado.etapa === "dados") {
-      const { nome, cpf } = julieExtrairNomeCPF(text);
-      if (!cpf || !julieValidarCPF(cpf)) {
-        await sendWhatsAppMessage(from, "CPF inválido. Me envia o nome completo e CPF correto, por favor.");
-        return;
+    for (const entry of req.body.entry || []) {
+      for (const change of entry.changes || []) {
+        const value = change.value;
+        if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
+        for (const message of value.messages || []) {
+          if (message.type !== "text" || !message.id || typeof message.text?.body !== "string") continue;
+          const from = julieTestNormalizePhone(message.from);
+          if (!from || from !== allowed) continue;
+          const now = Date.now();
+          // Scope replay protection to test traffic; expire after 24h and bound memory.
+          for (const [id, time] of julieTestSeen) if (now - time > 86400000) julieTestSeen.delete(id);
+          if (julieTestSeen.has(message.id) || julieTestSeen.size >= 2000) continue;
+          const time = Number(message.timestamp) * 1000;
+          if (!Number.isFinite(time) || now - time > 300000 || time - now > 60000) continue;
+          julieTestSeen.set(message.id, now);
+          const state = julieTestReply(message.text.body, julieTestStates.get(from));
+          julieTestStates.set(from, state.stage);
+          console.log("[JULIE_TEST] Authorized test message received.");
+          if (!state.reply) continue;
+          const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ messaging_product: "whatsapp", to: message.from, type: "text", text: { body: state.reply } })
+          });
+          const data = await response.json().catch(() => ({}));
+          console.log("[JULIE_TEST] Send result", { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
+        }
       }
-      const nomeReal = nome && nome.length > 2 ? nome : (estado.nome || "Paciente WhatsApp");
-      estado.mensagens.push({ role: "user", content: text });
-      appendToSheet("Julie", [new Date().toISOString(), from, "imediata", "dados", ""]).catch(() => {});
-      try {
-        const { pixText } = await julieGerarPix(from, nomeReal, cpf, estado.mensagens);
-        delete estadoJulie[from];
-        await sendWhatsAppMessage(from,
-          "Consigo te conectar com médico agora por R$49,90.\n" +
-          "O pagamento aparece como JG Fonseca Serviços Médicos LTDA.\n" +
-          "Paga por aqui 👇\n" +
-          pixText
-        );
-      } catch (e) {
-        console.error("[JULIE] Erro PIX:", e.message);
-        delete estadoJulie[from];
-        await sendWhatsAppMessage(from,
-          "Consigo te conectar com médico agora por R$49,90.\n" +
-          "Acessa aqui para pagar 👇\nhttps://consultaja24h.com.br"
-        );
-      }
-      return;
     }
-
-    const intencao = julieDetectarIntencao(text);
-    appendToSheet("Julie", [new Date().toISOString(), from, intencao, "mensagem", ""]).catch(() => {});
-
-    if (intencao === "imediata") {
-      estadoJulie[from] = {
-        etapa: "sintomas",
-        mensagens: [{ role: "user", content: text }],
-        nome: "",
-        cpf: ""
-      };
-      await sendWhatsAppMessage(from, "Entendi. Me diz rapidinho há quanto tempo começou e se tem mais algum sintoma.");
-      return;
-    }
-
-    let resposta = "";
-
-    if (intencao === "cartao") {
-      resposta =
-        "O pagamento no cartão é só pelo site 👇\n" +
-        "https://consultaja24h.com.br";
-    } else if (intencao === "psicologo") {
-      resposta =
-        "Vou te enviar os horários disponíveis 👇\n" +
-        "https://consultaja24h.com.br/psicologo-online";
-    } else if (intencao === "especialista") {
-      const esp = julieDetectarEspecialidade(text);
-      resposta = esp
-        ? "Vou te enviar os profissionais disponíveis 👇\nhttps://consultaja24h.com.br/especialista?esp=" + esp
-        : "Qual especialidade você precisa?";
-    } else {
-      resposta = "Me diz rapidinho o que você precisa que eu te encaminho.";
-    }
-
-    await sendWhatsAppMessage(from, resposta);
-
-  } catch (err) {
-    console.error("[JULIE] Erro webhook:", err);
+  } catch (error) {
+    console.warn("[JULIE_TEST] Processing error", { name: error?.name || "Error" });
   }
 });
