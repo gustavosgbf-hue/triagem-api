@@ -14448,31 +14448,62 @@ function julieTestNormalizePhone(value) {
   return /^55\d{10}$/.test(digits) ? digits : "";
 }
 
+function julieTestButtons(stage, reply, buttons) {
+  return { stage, reply, interactive: {
+    type: "button", body: { text: reply },
+    footer: { text: "Modo teste • Nenhuma consulta real" },
+    action: { buttons: buttons.map(([id, title]) => ({ type: "reply", reply: { id, title } })) }
+  }};
+}
+function julieTestLink(stage, reply, title, url) {
+  return { stage, reply, interactive: {
+    type: "cta_url", body: { text: reply },
+    footer: { text: "Modo teste • Não realize pagamentos" },
+    action: { name: "cta_url", parameters: { display_text: title, url } }
+  }};
+}
 function julieTestReply(text, previous) {
   const input = text.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  if (/^(oi|ola|teste|reiniciar|menu)$/.test(input)) {
-    return { stage: "menu", reply: "Oi! Sou a Julie, da ConsultaJá24h. 🟢 MODO TESTE\n\n1. Simular consulta online\n2. Simular pagamento Pix\n3. Atendimento humano\n\nDigite uma opção. Não envie dados pessoais ou clínicos reais." };
-  }
-  if (input === "3" || /humano|atendente/.test(input)) {
-    return { stage: "human", reply: "Certo! Simulação de transferência para atendimento humano. Nenhum paciente ou médico foi acionado. Digite MENU para voltar." };
+  const menu = () => julieTestButtons("menu",
+    "Oi! Sou a Julie, assistente virtual da ConsultaJá24h. 💚\n\nA consulta médica online custa R$ 49,90. Como você prefere começar?\n\nSe precisar de uma pessoa, escreva HUMANO. Não envie dados reais neste teste.",
+    [["julie_app","Pelo aplicativo"],["julie_site","Pelo site"],["julie_whatsapp","Continuar por aqui"]]);
+  if (/^(oi+e?|ola|teste|reiniciar|menu|julie_menu)$/.test(input)) return menu();
+  if (/^(humano|atendente|atendimento humano|julie_humano)$/.test(input)) {
+    return { stage: "human", reply: "Certo! A simulação automática foi pausada. Nenhum atendente foi acionado. Escreva MENU para recomeçar." };
   }
   if (previous === "human") return { stage: "human", reply: null };
-  if (previous === "consult" && (input === "1" || input === "whatsapp")) {
-    return { stage: "consult", reply: "Combinado! Vamos simular o atendimento pelo WhatsApp. Digite PIX para simular o pagamento." };
+  if (previous === "menu") {
+    if (["julie_app","app","aplicativo","pelo aplicativo","1"].includes(input)) {
+      return julieTestButtons("app", "Ótima escolha! Pelo aplicativo você pode acompanhar suas consultas, receitas e atestados. Qual é o seu celular?",
+        [["julie_ios","iPhone"],["julie_android","Android"],["julie_menu","Voltar"]]);
+    }
+    if (["julie_site","site","pelo site","2"].includes(input)) return julieTestLink("external",
+      "Você pode começar pelo nosso site. Este link leva ao serviço real; não contrate nem pague durante o teste. Escreva MENU para voltar.",
+      "Abrir site","https://consultaja24h.com.br/consulta");
+    if (["julie_whatsapp","whatsapp","continuar por aqui","3"].includes(input)) {
+      return julieTestButtons("payment","Perfeito! Vamos continuar por aqui. 💚\n\nConsulta online: R$ 49,90. Como prefere pagar?\nNenhuma cobrança será criada neste teste.",
+        [["julie_pix","Pix"],["julie_card","Cartão"],["julie_menu","Voltar"]]);
+    }
   }
-  if (previous === "consult" && (input === "2" || input === "site")) {
-    return { stage: "menu", reply: "Simulação de encaminhamento para o site: https://consultaja24h.com.br/consulta. Não foi criada nenhuma consulta." };
+  if (previous === "app") {
+    if (["julie_ios","iphone","ios"].includes(input)) return julieTestLink("external",
+      "Aqui está o aplicativo oficial para iPhone. Escreva MENU para testar outra opção.","Abrir App Store","https://apps.apple.com/app/id6803718849");
+    if (["julie_android","android"].includes(input)) return julieTestLink("external",
+      "Aqui está o aplicativo oficial para Android. Escreva MENU para testar outra opção.","Abrir Google Play","https://play.google.com/store/apps/details?id=com.consultaja24h.app");
   }
-  if (input === "1" || /consulta/.test(input)) {
-    return { stage: "consult", reply: "🧪 Consulta simulada de R$49,90. Você prefere continuar por aqui ou pelo site?\n1. WhatsApp\n2. Site\nDigite PIX para simular pagamento. Nenhum atendimento real será criado." };
+  if (previous === "payment") {
+    if (["julie_pix","pix"].includes(input)) return julieTestButtons("pix",
+      "🧪 Pix simulado\nValor: R$ 49,90\n\nNa versão final, você receberá um código e QR Code Pix. Nenhuma cobrança foi gerada neste teste.",
+      [["julie_confirm","Confirmar simulação"],["julie_menu","Cancelar"]]);
+    if (["julie_card","cartao"].includes(input)) return julieTestButtons("card",
+      "🧪 Cartão simulado\nValor: R$ 49,90\n\nNa versão final, o pagamento será feito em ambiente seguro. Não envie dados do cartão por aqui.",
+      [["julie_confirm","Confirmar simulação"],["julie_menu","Cancelar"]]);
   }
-  if (input === "2" || /pix/.test(input)) {
-    return { stage: "pix", reply: "🧪 Pix simulado de R$49,90. Nenhuma cobrança foi criada. Este teste não envia código pagável. Digite CONFIRMAR para simular a confirmação." };
+  if (["pix","card"].includes(previous) && ["julie_confirm","confirmar","confirmar simulacao"].includes(input)) {
+    return julieTestButtons("complete","✅ Pagamento simulado confirmado! Na versão final, o próximo passo será direcionar você ao atendimento. Nenhum médico, banco ou prontuário foi acionado.",
+      [["julie_menu","Início"]]);
   }
-  if (input === "confirmar" && previous === "pix") {
-    return { stage: "menu", reply: "✅ Pagamento SIMULADO confirmado! O fluxo terminaria com o encaminhamento para o atendimento. Nenhum médico, banco ou prontuário foi acionado." };
-  }
-  return { stage: previous || "menu", reply: "Recebi sua mensagem no modo teste. Digite MENU para ver as opções ou PIX para simular o pagamento." };
+  return menu();
 }
 
 app.post("/webhook", async (req, res) => {
@@ -14498,7 +14529,10 @@ app.post("/webhook", async (req, res) => {
         const value = change.value;
         if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
         for (const message of value.messages || []) {
-          if (message.type !== "text" || !message.id || typeof message.text?.body !== "string") continue;
+          const input = message.type === "text" ? message.text?.body :
+            message.type === "interactive" && message.interactive?.type === "button_reply" ?
+              message.interactive.button_reply?.id : null;
+          if (!message.id || typeof input !== "string") continue;
           const from = julieTestNormalizePhone(message.from);
           if (!from || from !== allowed) continue;
           const now = Date.now();
@@ -14508,14 +14542,14 @@ app.post("/webhook", async (req, res) => {
           const time = Number(message.timestamp) * 1000;
           if (!Number.isFinite(time) || now - time > 300000 || time - now > 60000) continue;
           julieTestSeen.set(message.id, now);
-          const state = julieTestReply(message.text.body, julieTestStates.get(from));
+          const state = julieTestReply(input, julieTestStates.get(from));
           julieTestStates.set(from, state.stage);
           console.log("[JULIE_TEST] Authorized test message received.");
           if (!state.reply) continue;
           const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
             method: "POST",
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ messaging_product: "whatsapp", to: message.from, type: "text", text: { body: state.reply } })
+            body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: message.from, ...(state.interactive ? { type: "interactive", interactive: state.interactive } : { type: "text", text: { body: state.reply } }) })
           });
           const data = await response.json().catch(() => ({}));
           console.log("[JULIE_TEST] Send result", { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
