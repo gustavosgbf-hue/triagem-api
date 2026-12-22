@@ -8,6 +8,8 @@ import express from "express";
 import { createJuliePostcare, isJulieOptIn, isJulieOptOut, julieMessageText } from "./julie-postcare.js";
 import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception } from "./julie-public.js";
+import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
+import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
 import cors from "cors";
 import { google } from "googleapis";
@@ -5487,6 +5489,9 @@ app.post("/api/chat/enviar", rlMensagem, async (req, res) => {
       `INSERT INTO mensagens (atendimento_id,autor,autor_id,texto,arquivo_url,arquivo_tipo) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,atendimento_id,autor,texto,arquivo_url,arquivo_tipo,arquivo_nome,criado_em`,
       [atendimentoId,autor,autorIdSeguro,textoSeguro,arquivoUrlSeguro,arquivo_tipo||null]
     );
+    if (autor === "medico" && textoSeguro)
+      await julieWhatsappCheckout.relayDoctorMessage(Number(atendimentoId),result.rows[0])
+        .catch(e=>console.warn("[JULIE_WA_RELAY] Outbound failed",e?.name));
     return res.json({ ok: true, mensagem: result.rows[0] });
   } catch (e) { console.error("Erro em /api/chat/enviar:", e); return res.status(500).json({ ok: false, error: "Erro ao enviar mensagem" }); }
 });
@@ -11332,6 +11337,10 @@ app.post("/api/atendimento/encerrar", checkMedico, async (req, res) => {
     registrarMargemConsulta(at.id).catch(e => console.warn("[MARGEM] Erro ao registrar:", e.message));
     // Schedule DB-only post-care. Failures never block closing the medical consultation.
     juliePostcare.schedule(at).catch(e => console.warn("[JULIE_POSTCARE] Scheduling failed", e?.code || e?.name));
+    const waClosed=await julieWhatsappCheckout.onClosed(at.id)
+      .catch(e=>{console.warn("[JULIE_WA_RELAY] Close status failed",e?.name);return null;});
+    if(waClosed)julieSendText(waClosed.recipient,waClosed.body)
+      .catch(e=>console.warn("[JULIE_WA_RELAY] Close message failed",e?.name));
     return res.json({ ok: true, atendimento: at });
   } catch (err) { console.error("Erro em /api/atendimento/encerrar:", err); return res.status(500).json({ ok: false, error: "Erro ao encerrar atendimento" }); }
 });
@@ -14338,6 +14347,13 @@ function julieExtrairNomeCPF(texto) {
 
 async function juliePromoverAtendimento(at, orderId) {
   const SITE_URL = process.env.SITE_URL || "https://consultaja24h.com.br";
+  const waOwned = !!(await julieWhatsappCheckout.findPaidAtendimento(at.id));
+  // Payment is already verified and persisted; notify once even if subsequent doctor alert fails.
+  if (waOwned) {
+    const notice = await julieWhatsappCheckout.onPaid(at.id);
+    if (notice) await julieSendText(notice.recipient, notice.body)
+      .catch(e => console.warn("[JULIE_WA_PIX] Paid notice not delivered", e?.name));
+  }
   const tipo = at.tipo || "chat";
   const linkConfirmado = `${SITE_URL}/confirmado?consulta=${encodeURIComponent(String(at.id))}&tipo=${encodeURIComponent(tipo)}`;
 
@@ -14361,7 +14377,7 @@ async function juliePromoverAtendimento(at, orderId) {
           if (e.code === "NOME_PACIENTE_OBRIGATORIO") console.warn(`[JULIE] Atendimento #${upd.rows[0].id} sem nome real — aguardando paciente confirmar dados.`);
           else throw e;
         }
-        if (upd.rows[0].tel) {
+        if (!waOwned && upd.rows[0].tel) {
           sendWhatsAppMessage(upd.rows[0].tel,
             "Pagamento confirmado ✅\nSeu atendimento já vai começar."
           ).catch(() => {});
@@ -14374,14 +14390,14 @@ async function juliePromoverAtendimento(at, orderId) {
         if (e.code === "NOME_PACIENTE_OBRIGATORIO") console.warn(`[JULIE] Atendimento #${at.id} sem nome real — aguardando paciente confirmar dados.`);
         else throw e;
       }
-      if (at.tel) {
+      if (!waOwned && at.tel) {
         sendWhatsAppMessage(at.tel,
           "Pagamento confirmado ✅\nSeu atendimento já vai começar."
         ).catch(() => {});
       }
     }
   } else {
-    if (at.tel) {
+    if (!waOwned && at.tel) {
       sendWhatsAppMessage(at.tel,
         "Pagamento confirmado ✅\n" +
         "Conclua sua triagem para o médico te atender mais rápido 👇\n" +
@@ -14389,83 +14405,7 @@ async function juliePromoverAtendimento(at, orderId) {
       ).catch(() => {});
     }
   }
-}
 
-async function julieGerarPix(telefone, nome, cpf, mensagens) {
-  const system = `Você é a Julie, assistente de triagem médica da ConsultaJá24h.
-O paciente relatou sua queixa pelo WhatsApp.
-Gere uma triagem médica resumida no formato exato abaixo, sem explicações adicionais:
-
-Queixa principal: [descrever]
-Idade: [estimativa ou "Não informada"]
-Sexo: [Não informado]
-Alergias: Nega
-Doenças crônicas: Nega
-Medicações em uso: Nega
-Solicitações: Consulta médica online
-Histórico: [resumo breve da queixa]`;
-
-  const aiResult = await callOpenAI({ system, messages: mensagens }).catch(() => ({ ok: false }));
-
-  const triagem = (aiResult.ok && aiResult.text?.trim())
-    ? aiResult.text.trim()
-    : "Queixa principal: Consulta médica online via WhatsApp\nIdade: Não informada\nSexo: Não informado\nAlergias: Nega\nDoenças crônicas: Nega\nMedicações em uso: Nega\nSolicitações: Consulta médica online";
-
-  const campos = parsearTriagem(triagem);
-  const cpfLimpo = cpf.replace(/\D/g, "");
-
-  const insertResult = await pool.query(
-    `INSERT INTO fila_atendimentos
-       (nome, tel, tel_documentos, cpf, tipo, triagem, status, pagamento_status,
-        queixa, idade, sexo, alergias, cronicas, medicacoes, solicita, criado_em)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
-     RETURNING id`,
-    [
-      nome, telefone, telefone, cpfLimpo, "chat",
-      triagem, "pagamento_pendente", "pendente",
-      campos.queixa || triagem, campos.idade || "", campos.sexo || "",
-      campos.alergias || "Nega", campos.cronicas || "Nega",
-      campos.medicacoes || "Nega", campos.solicita || "Consulta médica online"
-    ]
-  );
-
-  const atendimentoId = insertResult.rows[0]?.id;
-  if (!atendimentoId) throw new Error("Falha ao criar atendimento");
-
-  const expiracaoISO = expiracaoPixFortaleza(30);
-
-  const orderBody = {
-    reference_id: "CJ-WA-" + atendimentoId + "-" + Date.now(),
-    customer: {
-      name:   nome,
-      email:  `wa.${telefone}@consultaja24h.com.br`,
-      tax_id: cpfLimpo
-    },
-    items: [{ name: "Consulta Médica Online — ConsultaJá24h", quantity: 1, unit_amount: VALOR_CENTAVOS }],
-    qr_codes: [{ amount: { value: VALOR_CENTAVOS }, expiration_date: expiracaoISO }],
-    notification_urls: [`${process.env.API_URL || "https://triagem-api.onrender.com"}/api/pagbank/webhook`]
-  };
-
-  const response = await fetch(`${PAGBANK_URL}/orders`, {
-    method:  "POST",
-    headers: { Authorization: `Bearer ${PAGBANK_TOKEN}`, "Content-Type": "application/json", accept: "application/json" },
-    body:    JSON.stringify(orderBody)
-  });
-
-  const data = await response.json();
-  if (!response.ok) throw new Error(JSON.stringify(data));
-
-  const qr = data.qr_codes?.[0];
-  if (!qr?.text) throw new Error("QR Code ausente");
-
-  await pool.query(
-    `UPDATE fila_atendimentos SET pagbank_order_id = $1 WHERE id = $2`,
-    [data.id, atendimentoId]
-  );
-
-  appendToSheet("Julie", [new Date().toISOString(), telefone, "imediata", "pendente", data.id]).catch(() => {});
-
-  return { pixText: qr.text, atendimentoId };
 }
 
 // Julie is intentionally isolated from production care and billing during coexistence testing.
@@ -14963,10 +14903,87 @@ async function julieTestResolve(input, previous, isButton, session, identity) {
   return julieTestIntentReply(intent, previous);
 }
 
+// Payment creation and public QR URLs are isolated behind an OFF-by-default flag.
+const JULIE_WHATSAPP_PIX_ENABLED = process.env.JULIE_WHATSAPP_PIX_ENABLED === "true";
+// Explicit pilot-only whitelist: enabling the flag alone never exposes paid checkout to the public.
+const juliePixPilotPhones = new Set(String(process.env.JULIE_WHATSAPP_PIX_PILOT_PHONES || process.env.JULIE_TEST_PHONE || "")
+  .split(/[,;\s]+/).map(julieTestNormalizePhone).filter(Boolean));
+const juliePixAllowed = phone => JULIE_WHATSAPP_PIX_ENABLED && juliePixPilotPhones.has(julieTestNormalizePhone(phone));
+async function julieSendOfficial(to, payload) {
+  const token = process.env.JULIE_WHATSAPP_TOKEN || process.env.WHATSAPP_TOKEN;
+  const senderId = process.env.JULIE_PHONE_NUMBER_ID;
+  if (!token || !senderId) throw Error("julie_provider_not_configured");
+  const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
+    method:"POST", headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+    body:JSON.stringify({messaging_product:"whatsapp",recipient_type:"individual",to,...payload}),
+    signal:AbortSignal.timeout(12000)
+  });
+  const data = await response.json().catch(()=>({}));
+  if(!response.ok || !data.messages?.[0]?.id)throw Error("julie_provider_not_accepted");
+  return data.messages[0].id;
+}
+const julieSendText=(to,body)=>julieSendOfficial(to,{type:"text",text:{body}});
+const julieWhatsappCheckout = createJulieWhatsappCheckout(pool,{
+  enabled:JULIE_WHATSAPP_PIX_ENABLED,
+  canStart:juliePixAllowed,
+  sendMessage:julieSendText,
+  siteUrl:"https://consultaja24h.com.br",
+  canBill:async ({id,cpf,recipient})=>{
+    // Mirror current patient-block and frequency gates; never bill a duplicate active care.
+    if(await buscarLimiteAtendimentos(id))return {ok:false,reason:"clinic_limit"};
+    if(await buscarAtendimentoPagoAtivoPorIdentidade({cpf,tel:recipient,especialidade:null}))
+      return {ok:false,reason:"active_paid_care"};
+    const duplicates=await pool.query(`SELECT 1 FROM fila_atendimentos
+      WHERE id<>$1 AND pagamento_status='pendente' AND pagbank_order_id IS NOT NULL
+        AND pagbank_qr_expira_em>now()
+        AND (regexp_replace(COALESCE(cpf,''), '\\D', '', 'g')=$2
+          OR regexp_replace(COALESCE(tel,''), '\\D', '', 'g')=$3)
+      LIMIT 1`,[id,cpf,recipient]);
+    return {ok:duplicates.rowCount===0,reason:duplicates.rowCount?"active_pending_pix":null};
+  },
+  qrLink:id=>{
+    const token=jwt.sign({scope:"julie_wa_pix_image",id},JWT_SECRET,{expiresIn:"35m"});
+    return `${process.env.API_URL || "https://triagem-api.onrender.com"}/api/julie/pix/qr/${encodeURIComponent(token)}`;
+  },
+  createOrder:async ({id,name,cpf,recipient,amount})=>{
+    if (!PAGBANK_TOKEN || amount!==VALOR_CENTAVOS)throw Error("pagbank_disabled_or_amount");
+    const expiresAt = new Date(Date.now()+30*60000);
+    const body={
+      reference_id:`CJ-WA-${id}-${Date.now()}`,
+      customer:{name,email:emailSeguroPagBank(null,cpf,"wa"),tax_id:cpf},
+      items:[{name:"Consulta Médica Online — ConsultaJá24h",quantity:1,unit_amount:amount}],
+      qr_codes:[{amount:{value:amount},expiration_date:expiracaoPixFortaleza(30)}],
+      notification_urls:[`${process.env.API_URL || "https://triagem-api.onrender.com"}/api/pagbank/webhook`]
+    };
+    const response=await fetch(`${PAGBANK_URL}/orders`,{
+      method:"POST",headers:{Authorization:`Bearer ${PAGBANK_TOKEN}`,"Content-Type":"application/json",accept:"application/json"},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(12000)
+    });
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok || !orderIdPagBankValido(data.id) || typeof data.qr_codes?.[0]?.text!=="string")
+      throw Error("pagbank_order_or_qr_unavailable");
+    if(data.qr_codes?.[0]?.amount?.value != null && Number(data.qr_codes[0].amount.value)!==amount)
+      throw Error("pagbank_wrong_amount");
+    return {orderId:data.id,code:data.qr_codes[0].text,expiresAt};
+  }
+});
+app.get("/api/julie/pix/qr/:token", async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  if(!JULIE_WHATSAPP_PIX_ENABLED)return res.sendStatus(404);
+  try{
+    const token=jwt.verify(req.params.token,JWT_SECRET,{algorithms:["HS256"]});
+    if(token?.scope!=="julie_wa_pix_image" || !Number.isSafeInteger(token.id))return res.sendStatus(404);
+    const code=await julieWhatsappCheckout.validQr(token.id);
+    if(!code)return res.sendStatus(404);
+    const png=await QRCode.toBuffer(code,{type:"png",errorCorrectionLevel:"M",margin:2,width:420});
+    return res.type("png").send(png);
+  }catch{return res.sendStatus(404);}
+});
+
 // Administrative-only summary; never disclose identity matches in a WhatsApp response.
 // Production patient access still requires the existing app/web authentication flow.
 const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
-const juliePublicReception = createJuliePublicReception(pool, {lookupSpecialists: async (specialty) => {
+const juliePublicReception = createJuliePublicReception(pool, {whatsappEnabled:juliePixAllowed,lookupSpecialists: async (specialty) => {
   const {rows} = await pool.query(`SELECT id,nome_exibicao,especialidade,crm,rqe,uf,valor_consulta,disponibilidade
     FROM especialistas WHERE ativo=true AND (visivel=true OR visivel IS NULL)
     AND ($1='all' OR lower(especialidade)=$1) ORDER BY id LIMIT 50`, [specialty]);
@@ -14992,6 +15009,8 @@ app.get("/api/admin/julie/postcare", checkAdmin, async (_req, res) => {
   try {
     res.json({
       ok: true, publicEnabled: process.env.JULIE_PUBLIC_MODE === "true",
+      whatsappPixEnabled: JULIE_WHATSAPP_PIX_ENABLED,
+      whatsappPixPilotCount: JULIE_WHATSAPP_PIX_ENABLED ? juliePixPilotPhones.size : 0,
       dispatchEnabled: julieTemplateDispatcher.configured,
       queueEnabled: process.env.JULIE_POSTCARE_QUEUE_ENABLED !== "false",
       timing: { postConsultMinutes: 10, servicesDays: 3 },
@@ -15051,7 +15070,7 @@ app.post("/webhook", async (req, res) => {
           if (!message.id || typeof input !== "string") continue;
           const from = julieTestNormalizePhone(message.from);
           if (!from) continue;
-          const isTestSender = process.env.JULIE_TEST_MODE === "true" && from === allowed;
+          const isTestSender = process.env.JULIE_TEST_MODE === "true" && from === allowed && process.env.JULIE_TEST_USE_PUBLIC !== "true";
           if (!isTestSender && !publicOn) continue;
           const consentCommand = isJulieOptOut(input) || isJulieOptIn(input);
           if (isTestSender && consentCommand &&
@@ -15071,7 +15090,7 @@ app.post("/webhook", async (req, res) => {
           try {
           if (prior) await prior;
            // The owner's full test/admin simulator remains isolated from public traffic.
-          // Public traffic never calls the simulator, financial API or patient-record tools.
+          // Public routing stays within reception and a separately allowlisted payment pilot; never call the owner simulator.
           let state;
           if (isTestSender) {
             const session = julieDemoSession(from);
@@ -15098,11 +15117,17 @@ app.post("/webhook", async (req, res) => {
             } catch (error) {
               console.warn("[JULIE_PUBLIC] Identity lookup unavailable", error?.code || error?.name);
             }
-            if (blocked) continue;
-            state = await juliePublicReception.handle(from, input);
+            if (blocked && !(await julieWhatsappCheckout.isActivePaid(from))) continue;
+            state = await julieWhatsappCheckout.handle(from,message.from,input,message.id);
+            if(!state)state = await juliePublicReception.handle(from, input);
             console.info("[JULIE_PUBLIC] Reception intent", { kind: state.kind, replied: !!state.reply });
           }
           if (!state?.reply) continue;
+          if(state.qrUrl && !isTestSender) {
+            // QR image is requested from our own signed, short-lived URL.
+            try { await julieSendOfficial(message.from,{type:"image",image:{link:state.qrUrl}}); }
+            catch(error){console.warn("[JULIE_WA_PIX] QR image unavailable; copy-and-paste text still sent",error?.name);}
+          }
           const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
             method: "POST",
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },

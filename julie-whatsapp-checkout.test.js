@@ -91,7 +91,7 @@ test("WhatsApp wizard creates a single Pix and relays confirmed care exactly onc
  const {pool,data}=fakePool();
  const checkout=createJulieWhatsappCheckout(pool,{
   enabled:true,qrLink:id=>"https://example.test/qr/"+id,
-  canBill:async()=>({ok:true}),
+  canBill:async()=>({ok:true}),canStart:()=>true,
   createOrder:async args=>{data.orders.push(args);return {orderId:"OR_TEST_1",code:"000201010211PIX-CODE",expiresAt:new Date(Date.now()+1800000)};},
   sendMessage:async(to,body)=>{data.sent.push({to,body});}
  });
@@ -126,7 +126,7 @@ test("WhatsApp wizard creates a single Pix and relays confirmed care exactly onc
 });
 test("uncertain PagBank outcome cannot be retried into duplicate orders",async()=>{
  const {pool,data}=fakePool();
- const checkout=createJulieWhatsappCheckout(pool,{enabled:true,canBill:async()=>({ok:true}),createOrder:async args=>{data.orders.push(args);throw Error("provider_timeout");}});
+ const checkout=createJulieWhatsappCheckout(pool,{enabled:true,canBill:async()=>({ok:true}),canStart:()=>true,createOrder:async args=>{data.orders.push(args);throw Error("provider_timeout");}});
  const phone="5598991234567";
  await checkout.handle(phone,phone,"julie_whatsapp","m1");
  await checkout.handle(phone,phone,"Maria da Silva","m2");
@@ -139,7 +139,7 @@ test("uncertain PagBank outcome cannot be retried into duplicate orders",async()
 
 test("no payment without clinic eligibility guard",async()=>{
  const {pool,data}=fakePool();
- const checkout=createJulieWhatsappCheckout(pool,{enabled:true,createOrder:async()=>{throw Error("must_not_call_provider");}});
+ const checkout=createJulieWhatsappCheckout(pool,{enabled:true,canStart:()=>true,createOrder:async()=>{throw Error("must_not_call_provider");}});
  const phone="5598991234567";
  await checkout.handle(phone,phone,"julie_whatsapp","m1");
  await checkout.handle(phone,phone,"Maria da Silva","m2");
@@ -149,4 +149,9 @@ test("no payment without clinic eligibility guard",async()=>{
  assert.equal(data.fila.status,"cancelado");
  assert.equal(data.session.stage,"closed");
  assert.equal(data.orders.length,0);
+});
+
+test("pilot whitelist prevents starting even when feature is globally enabled",async()=>{
+ const checkout=createJulieWhatsappCheckout({query(){throw Error("no DB on unapproved sender");}},{enabled:true,canStart:()=>false,createOrder:async()=>{throw Error("no billing");}});
+ assert.equal(await checkout.handle("559811111111","559811111111","julie_whatsapp","msg-pilot"),null);
 });

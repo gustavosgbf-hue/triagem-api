@@ -20,7 +20,7 @@ const button=(kind,reply,opts=[]) => ({kind,reply,interactive:opts.length ? {
   type:"button",body:{text:reply.slice(0,1024)},action:{buttons:opts.map(([id,title])=>({type:"reply",reply:{id,title}}))}
 }:undefined});
 const back=[["julie_wa_cancel","Cancelar"],["julie_menu","Menu"]];
-export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,sendMessage,qrLink,canBill,siteUrl="https://consultaja24h.com.br"}={}) {
+export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,sendMessage,qrLink,canBill,canStart=()=>false,siteUrl="https://consultaja24h.com.br"}={}) {
   let schema;
   const ensure=()=>{
     if(!schema) schema=(async()=>{
@@ -46,7 +46,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     await pool.query("UPDATE julie_wa_sessions SET stage=$2,updated_at=now()"+(assigns?", "+assigns:"")+" WHERE phone_key=$1",vals);
   };
   async function start(phone,recipient) {
-    if(!enabled)return null;
+    if(!enabled || !canStart(phone))return null;
     await ensure();
     const row=await get(phone);
     if(row && ["charging","awaiting_payment","payment_review"].includes(row.stage))return paymentPending(row);
@@ -85,7 +85,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
       const id=saved.rows[0].id;
       await pool.query("UPDATE julie_wa_sessions SET atendimento_id=$2 WHERE phone_key=$1 AND stage='charging'",[phone,id]);
       // Never charge if the existing clinic policies deny the consultation.
-      const bill=typeof canBill==="function" ? await canBill({id,name:row.patient_name,cpf:row.patient_cpf,recipient:row.recipient}) : {ok:false};
+      const bill=canStart(phone) && typeof canBill==="function" ? await canBill({id,name:row.patient_name,cpf:row.patient_cpf,recipient:row.recipient}) : {ok:false};
       if(!bill?.ok){
         await pool.query("UPDATE fila_atendimentos SET status='cancelado' WHERE id=$1 AND pagamento_status='pendente'",[id]);
         await update(phone,"closed");

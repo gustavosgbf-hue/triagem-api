@@ -106,7 +106,8 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
     await pool.query("INSERT INTO julie_public_reception(phone_key) VALUES($1) ON CONFLICT DO NOTHING",[phoneKey]);
     const row = (await pool.query("SELECT paused, window_started_at, reply_count, last_specialty, greeted FROM julie_public_reception WHERE phone_key=$1",[phoneKey])).rows[0];
     if (!row) return {kind:"unavailable",reply:null};
-    let response = publicJulieReply(text, row.paused, {greeted:row.greeted,whatsappEnabled});
+    const enabledHere = typeof whatsappEnabled==="function" ? whatsappEnabled(phoneKey) : whatsappEnabled;
+    let response = publicJulieReply(text, row.paused, {greeted:row.greeted,whatsappEnabled:enabledHere});
     const said = normalize(text);
     const explicit = specialistIntent(text);
     const followup = row.last_specialty && /\b(agora|hoje|amanha|proximo|proximos|horario|horarios|tem vaga|quanto custa|preco|valor|rqe|crm|medico|medica)\b/.test(said);
