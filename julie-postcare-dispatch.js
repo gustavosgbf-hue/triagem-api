@@ -11,6 +11,21 @@ export function isJulieDispatchEligible(row) {
   if (row.refund_status || String(row.consult_type || "").startsWith("renovacao_")) return false;
   return Boolean(TEMPLATES[row.event_kind]);
 }
+// Only pre-approved branded URLs may appear in automated outbound invitations.
+// The older Meta marketing templates still contain hosting-provider URLs.
+export function hasJulieBrandedTemplateLinks(components) {
+  if (!Array.isArray(components)) return false;
+  const buttons = components.filter(c => c?.type === "BUTTONS").flatMap(c => Array.isArray(c.buttons) ? c.buttons : []);
+  const urlButtons = buttons.filter(b => b?.type === "URL");
+  if (!urlButtons.length) return false;
+  return urlButtons.every(button => {
+    try {
+      const u = new URL(button.url);
+      return u.protocol === "https:" && !u.username && !u.password &&
+        ["consultaja24h.com.br", "www.consultaja24h.com.br"].includes(u.hostname);
+    } catch { return false; }
+  });
+}
 export function createJulieTemplateDispatcher(pool,{token,phoneId,accountId,enabled=false,fetchFn=fetch,scanMs=60000}={}) {
   let schema, busy=false;
   const configured = enabled && !!token && !!phoneId && !!accountId;
@@ -27,11 +42,11 @@ export function createJulieTemplateDispatcher(pool,{token,phoneId,accountId,enab
   };
   async function approved(name) {
     const uri="https://graph.facebook.com/v25.0/"+encodeURIComponent(accountId)+
-      "/message_templates?fields=name,status,language&name="+encodeURIComponent(name)+"&limit=20";
+      "/message_templates?fields=name,status,language,components&name="+encodeURIComponent(name)+"&limit=20";
     const response=await fetchFn(uri,{headers:{Authorization:"Bearer "+token},signal:AbortSignal.timeout(8000)});
     if(!response.ok)return false;
     const data=await response.json().catch(()=>({}));
-    return Array.isArray(data.data) && data.data.some(x=>x.name===name&&x.language==="pt_BR"&&x.status==="APPROVED");
+    return Array.isArray(data.data) && data.data.some(x=>x.name===name&&x.language==="pt_BR"&&x.status==="APPROVED"&&hasJulieBrandedTemplateLinks(x.components));
   }
   async function dispatch() {
     if(!configured||busy)return {disabled:!configured,processed:0};

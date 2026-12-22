@@ -1,6 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {isJulieDispatchEligible,createJulieTemplateDispatcher} from "./julie-postcare-dispatch.js";
+import {isJulieDispatchEligible,createJulieTemplateDispatcher,hasJulieBrandedTemplateLinks} from "./julie-postcare-dispatch.js";
+
+const branded=[{type:"BODY",text:"Aviso"},{type:"BUTTONS",buttons:[
+  {type:"URL",text:"Abrir",url:"https://consultaja24h.com.br/avaliar/"},
+  {type:"QUICK_REPLY",text:"Não receber"}
+]}];
+test("public marketing templates require branded static URL buttons",()=>{
+  assert.equal(hasJulieBrandedTemplateLinks(branded),true);
+  for(const components of [
+    [{type:"BUTTONS",buttons:[{type:"URL",url:"https://triagem-api.onrender.com/avaliar"}]}],
+    [{type:"BUTTONS",buttons:[{type:"URL",url:"https://consultaja24h.com.br.evil.com/baixar"}]}],
+    [{type:"BUTTONS",buttons:[{type:"QUICK_REPLY",text:"Sair"}]}],
+    [],null
+  ]) assert.equal(hasJulieBrandedTemplateLinks(components),false);
+});
+test("approved older templates with Render links never dispatch",async()=>{
+  const events=[];
+  const pool={async query(sql){events.push(sql);return sql.includes("SELECT q.id")?{rows:[ready],rowCount:1}:{rows:[],rowCount:0}}};
+  const sender=createJulieTemplateDispatcher(pool,{enabled:true,token:"fake",phoneId:"phone",accountId:"account",fetchFn:async(url)=>{
+    events.push(url);return {ok:true,async json(){return {data:[{
+      name:"julie_avaliacao_app",language:"pt_BR",status:"APPROVED",
+      components:[{type:"BUTTONS",buttons:[{type:"URL",url:"https://triagem-api.onrender.com/avaliar"}]}]
+    }]}}};
+  }});
+  assert.equal((await sender.dispatch()).processed,0);
+  assert.equal(events.some(x=>x.endsWith?.("/messages")),false);
+  assert.equal(events.some(x=>x.includes("INSERT INTO julie_outbound_log")),false);
+});
+
 const ready={id:1,phone_key:"559891344646",event_kind:"review_app",status:"ready",allowed:true,
  evidence_ref:"wamid-positive",consult_status:"encerrado",payment_status:"confirmado",
  refund_status:null,consult_type:"consulta"};
@@ -50,7 +78,7 @@ test("approved and opted-in messages are claimed once, sent only as a template",
     fetchFn:async(url,options)=>{
       urls.push({url,options});
       return url.includes("/message_templates")
-        ? {ok:true,async json(){return {data:[{name:"julie_avaliacao_app",language:"pt_BR",status:"APPROVED"}]}}}
+        ? {ok:true,async json(){return {data:[{name:"julie_avaliacao_app",language:"pt_BR",status:"APPROVED",components:branded}]}}}
         : {ok:true,async json(){return {messages:[{id:"wamid.sent"}]}}};
     }
   });
