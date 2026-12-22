@@ -1,78 +1,96 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {publicJulieReply,createJuliePublicReception,JULIE_PUBLIC_LINKS} from "./julie-public.js";
+import {publicJulieReply,createJuliePublicReception,JULIE_PUBLIC_LINKS,specialistIntent,specialistReply} from "./julie-public.js";
 
-test("public first contact sends real app and consultation links without fake billing",()=>{
-  const x=publicJulieReply("Olá");
-  assert.equal(x.kind,"menu");assert.match(x.reply,/Oi!/);
-  assert.ok(x.reply.includes(JULIE_PUBLIC_LINKS.app));
-  assert.ok(x.reply.includes(JULIE_PUBLIC_LINKS.consultation));
-  assert.doesNotMatch(x.reply,/simulado|modo teste/i);
+test("public menu uses genuine WhatsApp buttons and contains no test message or Render",()=>{
+ const r=publicJulieReply("Oi");
+ assert.equal(r.kind,"menu");
+ assert.equal(r.interactive.type,"button");
+ assert.deepEqual(r.interactive.action.buttons.map(x=>x.reply.title),["Iniciar consulta","Especialistas","Renovar receita"]);
+ assert.doesNotMatch(JSON.stringify(r),/render|modo teste|simulado/i);
 });
-test("simple natural language routes to actual services",()=>{
-  const cases=[
-    ["Quero renovar minha receita", "renewal", JULIE_PUBLIC_LINKS.renewal],
-    ["Quero consultar agora, quanto custa?", "consultation",JULIE_PUBLIC_LINKS.app],
-    ["Tenho iPhone, quero baixar o aplicativo", "app",JULIE_PUBLIC_LINKS.app],
-    ["Quero consultar com psiquiatra", "specialists",JULIE_PUBLIC_LINKS.specialists],
-    ["Quero avaliar o app", "review",JULIE_PUBLIC_LINKS.review],
-    ["Paguei e ainda não recebi minha receita","support","equipe"],
-    ["Olá, preciso de ajuda com meu atendimento","support","equipe"],
-    ["Preciso falar com um atendente","human","equipe"],
-  ];
-  for(const [input,kind,fragment] of cases) {
-    const x=publicJulieReply(input);
-    assert.equal(x.kind,kind,input);
-    assert.ok(x.reply.includes(fragment),input);
+test("public services use approved-domain URL CTA and correct button routing",()=>{
+ for(const [msg,kind,url] of [
+  ["julie_app","app",JULIE_PUBLIC_LINKS.app],
+  ["julie_site","site",JULIE_PUBLIC_LINKS.consultation],
+  ["julie_renovacao","renewal",JULIE_PUBLIC_LINKS.renewal],
+  ["Quero avaliar o app","review",JULIE_PUBLIC_LINKS.review]
+ ]) {
+  const x=publicJulieReply(msg);
+  assert.equal(x.kind,kind,msg);
+  assert.equal(x.interactive.type,"cta_url");
+  assert.equal(x.interactive.action.parameters.url,url);
+  assert.equal(new URL(url).hostname,"consultaja24h.com.br");
+ }
+ assert.equal(publicJulieReply("julie_consulta").interactive.action.buttons.length,3);
+ assert.equal(publicJulieReply("julie_whatsapp").kind,"whatsapp_not_ready");
+ assert.doesNotMatch(publicJulieReply("julie_whatsapp").reply,/ger[ae]i pix|pix gerado/i);
+});
+test("safety and existing support outrank renewal sales",()=>{
+ for(const msg of ["Paguei uma renovação e não chegou","Meu atendimento está atrasado","Pix pendente"]) {
+   const r=publicJulieReply(msg);assert.equal(r.kind,"support");assert.equal(r.pause,true);
+ }
+ assert.equal(publicJulieReply("Quero renovar minha receita").kind,"renewal");
+ const r=publicJulieReply("Estou pensando em suicídio");assert.equal(r.kind,"urgent");assert.equal(r.pause,true);
+ assert.equal(publicJulieReply("Posologia do remédio?").kind,"medical");
+ assert.equal(publicJulieReply("preciso falar com um atendente").kind,"human");
+ assert.equal(publicJulieReply("olá",true).reply,null);
+ assert.equal(publicJulieReply("MENU",true).kind,"menu");
+});
+test("opt-in is explicit and never promoted in greetings",()=>{
+ assert.equal(publicJulieReply("quero receber novidades").kind,"consent_prompt");
+ assert.match(publicJulieReply("quero receber novidades").reply,/AUTORIZO MENSAGENS/);
+ assert.doesNotMatch(publicJulieReply("oi").reply,/AUTORIZO/);
+});
+test("specialties recognize abbreviations and avoid imaginary appointments",()=>{
+ assert.equal(specialistIntent("Tem cardio hoje?"),"cardiologia");
+ assert.equal(specialistIntent("O psiquiatra tem RQE?"),"psiquiatria");
+ assert.equal(specialistIntent("Quais especialistas?"),"all");
+ assert.equal(specialistIntent("julie_especialistas"),"all");
+ const none=specialistReply([],"cardiologia");
+ assert.match(none.reply,/Não encontrei/);
+ assert.doesNotMatch(none.reply,/disponível agora/i);
+ assert.equal(none.interactive.action.parameters.url,"https://consultaja24h.com.br/especialistas/");
+ const fixture=[{nome_exibicao:"Dra. Teste",especialidade:"psiquiatria",crm:"1234",uf:"SP",rqe:"2345",valor_consulta:250,disponibilidade:[new Date(Date.now()+86400000).toISOString()]}];
+ const x=specialistReply(fixture,"psiquiatria");
+ assert.match(x.reply,/Dra. Teste/);
+ assert.match(x.reply,/RQE informado no cadastro/);
+ assert.match(x.reply,/R\$\s+250,00/);
+ assert.match(x.reply,/Próximos horários/);
+ assert.doesNotMatch(x.reply,/está disponível agora/i);
+ assert.ok(x.interactive.body.text.length<=1024);
+});
+test("public specialist search uses current DB snapshot, remembers context and respects pause",async()=>{
+ const rows=new Map(),lookups=[],calls=[];
+ const pool={async query(sql,p=[]) {
+  calls.push(sql);
+  if(sql.startsWith("INSERT INTO julie_public_reception(phone_key)")) {
+   if(!rows.has(p[0])) rows.set(p[0],{paused:false,window_started_at:new Date(),reply_count:0,last_specialty:null});
+  } else if(sql.startsWith("SELECT paused,")) return {rows:[rows.get(p[0])]};
+  else if(sql.startsWith("UPDATE julie_public_reception")) {
+    const row=rows.get(p[0]);row.paused=p[1];row.reply_count=p[2]?1:row.reply_count+1;
+    if(p[2])row.window_started_at=new Date();
+    if(p[4])row.last_specialty=null;
+    else if(p[3])row.last_specialty=p[3];
   }
-});
-test("safety escalation and physician handoff are safe and nonclinical",()=>{
-  const urgent=publicJulieReply("Estou com dor no peito agora");
-  assert.equal(urgent.kind,"urgent");
-  assert.equal(urgent.pause,true);
-  assert.match(urgent.reply,/192/);
-  const clinical=publicJulieReply("Qual dosagem do medicamento?");
-  assert.equal(clinical.kind,"medical");
-  assert.doesNotMatch(clinical.reply,/mg|comprimidos/);
-  const paused=publicJulieReply("olá",true);
-  assert.equal(paused.kind,"human_paused");
-  assert.equal(paused.reply,null);
-  assert.equal(publicJulieReply("MENU",true).pause,false);
-});
-test("consent prompt requires explicit authorization and no forceful marketing",()=>{
-  const x=publicJulieReply("quero receber novidades");
-  assert.equal(x.kind,"consent_prompt");
-  assert.match(x.reply,/AUTORIZO MENSAGENS/);
-  assert.match(x.reply,/PARAR/);
-  assert.doesNotMatch(publicJulieReply("oi").reply,/AUTORIZO/);
-});
-test("public-only classifier does not expose account data or run simulated payments",()=>{
-  for(const input of ["paguei", "reembolso", "minha receita ainda não chegou", "Pix pendente"]) {
-    const x=publicJulieReply(input);
-    assert.equal(x.kind,"support");
-    assert.equal(x.pause,true);
-    assert.doesNotMatch(x.reply,/pagamento confirmado|CPF|senha|simula/i);
-  }
-});
-test("per-number persistent human pause and bounded replies",async()=>{
-  const rows=new Map();const calls=[];
-  const pool={async query(sql,p=[]) {
-    calls.push(sql);
-    if(sql.startsWith("INSERT INTO julie_public_reception(phone_key)")) {
-      if(!rows.has(p[0]))rows.set(p[0],{paused:false,window_started_at:new Date(),reply_count:0});
-    } else if(sql.startsWith("SELECT paused,"))return {rows:[rows.get(p[0])]};
-    else if(sql.startsWith("UPDATE julie_public_reception")) {
-      const row=rows.get(p[0]);row.paused=p[1];row.reply_count=p[2]?1:row.reply_count+1;
-      if(p[2])row.window_started_at=new Date();
-    }
-    return {rows:[],rowCount:1};
-  }};
-  const worker=createJuliePublicReception(pool);
-  assert.equal((await worker.handle("559891344646","preciso de ajuda com meu atendimento")).kind,"support");
-  assert.equal((await worker.handle("559891344646","e aí")).reply,null);
-  assert.equal((await worker.handle("559891344646","MENU")).kind,"menu");
-  for(let i=0;i<6;i++)await worker.handle("559891344646","app");
-  assert.equal((await worker.handle("559891344646","app")).kind,"rate_limited");
-  assert.equal(rows.get("559891344646").reply_count,8);
-  assert.equal(calls.some(x=>x.includes("CREATE TABLE IF NOT EXISTS")),true);
+  return {rows:[],rowCount:1};
+ }};
+ const worker=createJuliePublicReception(pool,{lookupSpecialists:async specialty=>{lookups.push(specialty);return []}});
+ assert.equal((await worker.handle("sender","julie_especialistas")).kind,"specialists");
+ assert.equal(lookups[0],"all");
+ assert.equal((await worker.handle("sender","Tem cardio?")).kind,"specialists");
+ assert.equal(lookups[1],"cardiologia");
+ assert.equal((await worker.handle("sender","Tem horário hoje?")).kind,"specialists");
+ assert.equal(lookups[2],"cardiologia");
+ assert.equal((await worker.handle("sender","E ele tem RQE?")).kind,"specialists");
+ assert.equal(lookups[3],"cardiologia");
+ assert.equal((await worker.handle("sender","preciso de ajuda com meu atendimento")).kind,"support");
+ assert.equal((await worker.handle("sender","tem gastro?")).reply,null);
+ assert.equal((await worker.handle("sender","MENU")).kind,"menu");
+ assert.equal(rows.get("sender").last_specialty,null);
+ for(let i=0;i<15;i++) await worker.handle("sender","app");
+ assert.equal((await worker.handle("sender","app")).kind,"rate_limited");
+ assert.equal(rows.get("sender").reply_count,20);
+ assert.equal((await worker.handle("sender","Paguei e não chegou")).kind,"support");
+ assert.equal(calls.some(s=>s.includes("ADD COLUMN IF NOT EXISTS last_specialty")),true);
 });

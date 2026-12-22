@@ -14966,7 +14966,15 @@ async function julieTestResolve(input, previous, isButton, session, identity) {
 // Administrative-only summary; never disclose identity matches in a WhatsApp response.
 // Production patient access still requires the existing app/web authentication flow.
 const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
-const juliePublicReception = createJuliePublicReception(pool);
+const juliePublicReception = createJuliePublicReception(pool, {lookupSpecialists: async (specialty) => {
+  const {rows} = await pool.query(`SELECT id,nome_exibicao,especialidade,crm,rqe,uf,valor_consulta,disponibilidade
+    FROM especialistas WHERE ativo=true AND (visivel=true OR visivel IS NULL)
+    AND ($1='all' OR lower(especialidade)=$1) ORDER BY id LIMIT 50`, [specialty]);
+  const agora = new Date();
+  const visible = rows.filter(e=>!especialidadeEmBreve(e.especialidade));
+  const occupied = await mapaOcupadosEspecialistas(visible.map(e=>e.id), agora, new Date(agora.getTime()+AGENDA_HORIZONTE_DIAS*86400000));
+  return visible.map(e=>({...e, disponibilidade:removerOcupadosIso(normalizarDisponibilidadeEspecialista(e.disponibilidade,{recorrenteSemanal:especialistaRecorrenteSemanal(e),agora}),occupied.get(Number(e.id)))}));
+}});
 
 // Consent-gated post-care outbox; outbound templates require a separate explicit activation flag.
 const juliePostcare = createJuliePostcare(pool, {
