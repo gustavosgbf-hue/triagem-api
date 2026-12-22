@@ -14924,7 +14924,17 @@ async function julieSendOfficial(to, payload) {
   return data.messages[0].id;
 }
 const julieSendText=(to,body)=>julieSendOfficial(to,{type:"text",text:{body}});
-const julieVerifyOtp=createJulieIdentityOtp(pool,{sendEmail:async(email,code)=>{
+const julieVerifyOtp=createJulieIdentityOtp(pool,{
+  // Isolate Julie from the legacy app's sender and activation settings.
+  otpEnv:{
+    WHATSAPP_TOKEN:process.env.JULIE_WHATSAPP_TOKEN || process.env.WHATSAPP_TOKEN,
+    WHATSAPP_PHONE_NUMBER_ID:process.env.JULIE_PHONE_NUMBER_ID,
+    WHATSAPP_OTP_ATIVO:process.env.JULIE_WHATSAPP_OTP_ATIVO,
+    WHATSAPP_OTP_TEMPLATE:process.env.JULIE_WHATSAPP_OTP_TEMPLATE,
+    WHATSAPP_OTP_TEMPLATE_LANG:"pt_BR",
+    WHATSAPP_OTP_BUTTON_MODE:"none"
+  },
+  sendEmail:async(email,code)=>{
   if(!process.env.RESEND_API_KEY)throw Error("julie_email_unavailable");
   const response=await fetch("https://api.resend.com/emails",{
     method:"POST",headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,"Content-Type":"application/json"},

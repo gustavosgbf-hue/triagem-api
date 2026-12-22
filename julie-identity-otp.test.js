@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createJulieIdentityOtp} from "./julie-identity-otp.js";
 import {createHash} from "node:crypto";
 const cp="52998224725",phone="5598991234567";
-function fixture({email="paciente@example.com",tel=phone,rows=1}={}) {
+function fixture({email="paciente@example.com",tel=phone,rows=1,otpEnv={}}={}) {
  const state={otp:null,sent:[],out:[],email,tel};
  const result=(rows=[])=>({rows,rowCount:rows.length});
  const pool={async query(sql,p=[]) {
@@ -26,6 +26,7 @@ function fixture({email="paciente@example.com",tel=phone,rows=1}={}) {
   throw Error("Unexpected SQL "+s.slice(0,70));
  }};
  const verify=createJulieIdentityOtp(pool,{
+  otpEnv,
   sendWhatsApp:async({codigo})=>state.sent.push(codigo),
   sendEmail:async(email,code)=>{state.out.push(email);state.sent.push(code);}
  });
@@ -49,6 +50,15 @@ test("Julie OTP email fallback uses only registered address; six attempts and on
  const code=state.sent[0];
  assert.equal((await verify({...args,action:"check",code})).ok,true);
  assert.equal((await verify({...args,action:"check",code})).ok,false);
+});
+test("Julie OTP sends by WhatsApp only when its own approved channel is enabled",async()=>{
+ const otpEnv={WHATSAPP_TOKEN:"example",WHATSAPP_PHONE_NUMBER_ID:"julie-sender",WHATSAPP_OTP_ATIVO:"1",WHATSAPP_OTP_TEMPLATE:"cj24_codigo_verificacao"};
+ const {verify,state}=fixture({otpEnv});
+ assert.equal((await verify({action:"send",phone,recipient:phone,cpf:cp,channel:"whatsapp"})).ok,true);
+ assert.equal(state.sent.length,1);
+ assert.equal(state.sent[0].length,6);
+ assert.ok([...state.sent[0]].every(ch=>ch>='0'&&ch<='9'));
+ assert.equal(state.out.length,0);
 });
 test("Julie OTP limits sending to four requests in ten minutes",async()=>{
  const {verify,state}=fixture();

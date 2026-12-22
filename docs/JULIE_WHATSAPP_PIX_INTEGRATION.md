@@ -35,7 +35,7 @@ nos fluxos existentes.
 - A integração não altera o token/identidade do número legado nem o checkout do site.
 - O telefone WhatsApp é canal de comunicação, **não prova identidade jurídica** nem
   autoriza acesso indiscriminado a dados de familiares. O OTP limita o fluxo ao CPF cadastrado com telefone correspondente, sem acesso a prontuário/documentos. Representantes legais, dependentes e números divergentes exigem fluxo separado de validação antes de ativar para pacientes reais.
-- O envio pelo WhatsApp depende de template de **autenticação** aprovado pela Meta e das configurações existentes `WHATSAPP_OTP_ATIVO=1`, `WHATSAPP_OTP_TEMPLATE`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`; caso indisponível, escolher e-mail cadastrado. Não habilitar automaticamente o template nem o piloto Pix.
+- O envio pelo WhatsApp depende de um template de **autenticação** aprovado pela Meta no número da Julie, e das novas variáveis próprias `JULIE_WHATSAPP_OTP_ATIVO=1` e `JULIE_WHATSAPP_OTP_TEMPLATE=cj24_codigo_verificacao`. O código sai de `JULIE_PHONE_NUMBER_ID`, com o token já usado pela Julie, sem alterar o número legado do aplicativo. O template sugerido pela biblioteca oficial é `verify_code_1` (pt_BR), apenas um parâmetro no corpo, sem botão URL. Sem aprovação e sem ativação explícita, escolher e-mail cadastrado. Não habilitar automaticamente o piloto Pix.
 - O relay atual cobre **mensagens de texto** da rota `/api/chat/enviar`; anexos,
   mídias, documentos e outros canais do médico ainda precisam de testes/integracão.
 - Falta validar com o PagBank em homologação ou piloto controlado e testar

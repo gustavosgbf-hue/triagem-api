@@ -21,12 +21,14 @@ test('telefone no formato do WhatsApp e máscara', () => {
   assert.equal(mascararTelefone('98999990000'), '(98) •••••-0000');
 });
 
-test('mensagem de autenticação leva o código no corpo e no botão de copiar', () => {
-  const p = payloadWhatsappOtp({ telefone: '98999990000', codigo: '123456', template: 'codigo_acesso' });
+test('modelo oficial de autenticação envia só parâmetro de corpo; URL legada é opcional', () => {
+  const p = payloadWhatsappOtp({ telefone: '98999990000', codigo: '123456', template: 'cj24_codigo_verificacao' });
   assert.equal(p.type, 'template');
   assert.equal(p.template.components[0].parameters[0].text, '123456');
-  assert.equal(p.template.components[1].sub_type, 'url');
-  assert.equal(p.template.components[1].parameters[0].text, '123456');
+  assert.equal(p.template.components.length, 1);
+  const old = payloadWhatsappOtp({ telefone: '98999990000', codigo: '123456', template: 'codigo_acesso', buttonMode: 'url' });
+  assert.equal(old.template.components[1].sub_type, 'url');
+  assert.equal(old.template.components[1].parameters[0].text, '123456');
 });
 
 test('falha da Meta vira erro sem expor o código', async () => {

@@ -14,7 +14,7 @@ const same=(a,b)=>{
  const x=Buffer.from(String(a||""),"hex"),y=Buffer.from(String(b||""),"hex");
  return x.length===y.length&&x.length===32&&timingSafeEqual(x,y);
 };
-export function createJulieIdentityOtp(pool,{sendWhatsApp=enviarCodigoWhatsapp,sendEmail,now=()=>new Date()}={}) {
+export function createJulieIdentityOtp(pool,{otpEnv=process.env,sendWhatsApp=({telefone,codigo})=>enviarCodigoWhatsapp({telefone,codigo,env:otpEnv}),sendEmail,now=()=>new Date()}={}) {
  let schema;
  const ensure=()=>schema||=(async()=>{
    await pool.query(`CREATE TABLE IF NOT EXISTS julie_wa_otp (
@@ -51,7 +51,7 @@ export function createJulieIdentityOtp(pool,{sendWhatsApp=enviarCodigoWhatsapp,s
       RETURNING phone_key`,[key,item.challenge_id,identity]);
     return {ok:claimed.rowCount===1,message:"Código expirado ou já utilizado."};
   }
-  if(channel==="whatsapp"&&!canaisDisponiveis().whatsapp)return {ok:false,message:"O envio por WhatsApp ainda não está habilitado. Escolha E-mail."};
+  if(channel==="whatsapp"&&!canaisDisponiveis(otpEnv).whatsapp)return {ok:false,message:"O envio por WhatsApp ainda não está habilitado. Escolha E-mail."};
   const email=String(patient.email||"").trim();
   if(channel==="email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {ok:false,message:"Este cadastro não tem um e-mail válido. Procure a equipe."};
   const id=randomUUID(),value=String(randomInt(0,1000000)).padStart(6,"0");

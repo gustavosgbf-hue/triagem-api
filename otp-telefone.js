@@ -39,8 +39,8 @@ export function mascararTelefone(telefone) {
   return `(${n.slice(0, 2)}) •••••-${n.slice(-4)}`;
 }
 
-/** Mensagem de modelo de autenticação da Meta: o código vai no corpo e no botão "copiar código". */
-export function payloadWhatsappOtp({ telefone, codigo, template, idioma = 'pt_BR' }) {
+/** O modelo oficial pode ter apenas o código no corpo; parâmetro de botão URL é legado e opcional. */
+export function payloadWhatsappOtp({ telefone, codigo, template, idioma = 'pt_BR', buttonMode = 'none' }) {
   const to = telefoneInternacional(telefone);
   if (!to) throw new Error('Celular inválido para WhatsApp');
   if (!/^\d{6}$/.test(String(codigo))) throw new Error('Código inválido');
@@ -53,7 +53,7 @@ export function payloadWhatsappOtp({ telefone, codigo, template, idioma = 'pt_BR
       language: { code: idioma },
       components: [
         { type: 'body', parameters: [{ type: 'text', text: String(codigo) }] },
-        { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(codigo) }] },
+        ...(buttonMode === 'url' ? [{ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(codigo) }] }] : []),
       ],
     },
   };
@@ -65,6 +65,7 @@ export async function enviarCodigoWhatsapp({ telefone, codigo, env = process.env
     codigo,
     template: env.WHATSAPP_OTP_TEMPLATE,
     idioma: env.WHATSAPP_OTP_TEMPLATE_LANG || 'pt_BR',
+    buttonMode: env.WHATSAPP_OTP_BUTTON_MODE === 'url' ? 'url' : 'none',
   });
   const resposta = await fetchImpl(`https://graph.facebook.com/v25.0/${env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
     method: 'POST',
