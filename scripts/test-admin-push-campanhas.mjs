@@ -23,11 +23,13 @@ test('Expo limita lotes a cem e rejeições são contabilizadas',()=>{
   assert.match(section,/falhas\+\+/);
 });
 
-test('envio técnico a todos exige modelo operacional fixado no servidor',()=>{
+test('envio técnico a todos exige categoria válida, confirmação e texto não comercial editável',()=>{
   assert.match(section,/tecnico_todos_ativos/);
   assert.match(section,/PUSH_TECNICO_MODELOS/);
   assert.match(section,/req.body\?\.confirmacao_tecnica !== true/);
   assert.match(section,/padraoComercial\.test\(textoTecnico\)/);
+  assert.doesNotMatch(section,/titulo !== modeloTecnico\.titulo/);
+  assert.doesNotMatch(section,/mensagem !== modeloTecnico\.mensagem/);
   assert.match(section,/SELECT t\.id,t\.expo_push_token FROM paciente_push_tokens t\s+WHERE t\.ativo=TRUE ORDER BY t\.id LIMIT 5000/);
   assert.match(section,/data:tecnico\?\{kind:'technical'/);
 });

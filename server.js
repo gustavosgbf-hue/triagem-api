@@ -2836,7 +2836,7 @@ app.get('/api/admin/push/campanhas', checkAdmin, async (req,res) => {
   }
 });
 // Avisos estritamente operacionais para todos os dispositivos com push ativo.
-// O texto é fixo: personalizar um aviso técnico já serviu para enviar divulgação a quem não autorizou.
+// Modelos são sugestões editáveis. A validação do servidor impede usar este público para divulgação comercial.
 const PUSH_TECNICO_MODELOS = Object.freeze({
   manutencao: {
     titulo:'Aviso de manutenção · ConsultaJá24h',
@@ -2868,15 +2868,13 @@ app.post('/api/admin/push/campanhas', checkAdmin, express.json({limit:'8kb'}), a
   // comerciais, preços, links externos ou incentivos a contratar atendimento.
   const textoTecnico = (titulo+' '+mensagem).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const padraoComercial = /(?:r\s*\$|\b(?:preco|valor|desconto|promocao|oferta|cupom|agende|agendar|contrate|contratar|compre|comprar|pague|pagamento|pix|economize|consulte-se|consultese|fale com (?:um |o )?medico|atendimento online|consulta medica online|sem sair de casa)\b|https?:\/\/|www\.)/i;
-  // Para todos os aparelhos só saem os modelos técnicos, com o texto exato do modelo.
-  // Divulgação ("Precisa de assistência médica agora?") só vai para quem autorizou.
+  // Exige tipo operacional válido e confirmação; textos técnicos personalizados não podem ser comerciais.
+  // Divulgação só vai para quem autorizou promoções.
   const modeloTecnico = Object.hasOwn(PUSH_TECNICO_MODELOS,modelo) ? PUSH_TECNICO_MODELOS[modelo] : null;
   if(tecnico && (!modeloTecnico
       || req.body?.confirmacao_tecnica !== true
-      || titulo !== modeloTecnico.titulo
-      || mensagem !== modeloTecnico.mensagem
       || padraoComercial.test(textoTecnico)))
-    return res.status(400).json({ok:false,error:'Para todos os aparelhos, só os avisos técnicos prontos, sem alterar o texto. Divulgação vai apenas para quem autorizou.'});
+    return res.status(400).json({ok:false,error:'Comunicados técnicos exigem um tipo válido, confirmação e texto sem divulgação comercial. Promoções vão apenas para quem autorizou.'});
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)
       || !titulo || titulo.length>90 || !mensagem || mensagem.length>230)
     return res.status(400).json({ok:false,error:'Informe campanha, título e mensagem válidos'});
