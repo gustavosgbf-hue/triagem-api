@@ -43,9 +43,11 @@ export function createJuliePostcare(pool, { queueEnabled = true, scanMs = 60000 
     if (!schemaPromise) schemaPromise = (async () => {
       await pool.query(`CREATE TABLE IF NOT EXISTS julie_marketing_consent (
         phone_key text PRIMARY KEY, allowed boolean NOT NULL DEFAULT false,
-        source text NOT NULL, evidence_ref text, updated_at timestamptz NOT NULL DEFAULT now()
+        source text NOT NULL, evidence_ref text, event_at timestamptz,
+        updated_at timestamptz NOT NULL DEFAULT now()
       )`);
       await pool.query(`ALTER TABLE julie_marketing_consent ADD COLUMN IF NOT EXISTS evidence_ref text`);
+      await pool.query(`ALTER TABLE julie_marketing_consent ADD COLUMN IF NOT EXISTS event_at timestamptz`);
       await pool.query(`CREATE TABLE IF NOT EXISTS julie_followup_queue (
         id bigserial PRIMARY KEY,
         atendimento_id text NOT NULL,
@@ -62,27 +64,41 @@ export function createJuliePostcare(pool, { queueEnabled = true, scanMs = 60000 
     })().catch(error => { schemaPromise = undefined; throw error; });
     return schemaPromise;
   };
-  async function optIn(phone, messageId) {
+  // Meta-signed event time, not delivery time: an old replay cannot reverse a later opt-out.
+  const eventTime = timestamp => {
+    const seconds = Number(timestamp);
+    if (!Number.isFinite(seconds) || seconds < 1577836800 || seconds > Date.now() / 1000 + 300) return null;
+    return new Date(seconds * 1000).toISOString();
+  };
+  async function optIn(phone, messageId, timestamp) {
     const phoneKey = normalizeJuliePhone(phone);
-    if (!phoneKey || !messageId) return false;
+    const when = eventTime(timestamp);
+    if (!phoneKey || !messageId || !when) return false;
     await ensureSchema();
-    await pool.query(`INSERT INTO julie_marketing_consent(phone_key,allowed,source,evidence_ref)
-      VALUES ($1,true,'whatsapp_explicit_optin',$2) ON CONFLICT(phone_key) DO UPDATE
-      SET allowed=true,source='whatsapp_explicit_optin',evidence_ref=EXCLUDED.evidence_ref,updated_at=now()`,
-      [phoneKey,messageId]);
+    await pool.query(`INSERT INTO julie_marketing_consent(phone_key,allowed,source,evidence_ref,event_at)
+      VALUES ($1,true,'whatsapp_explicit_optin',$2,$3) ON CONFLICT(phone_key) DO UPDATE
+      SET allowed=true,source='whatsapp_explicit_optin',evidence_ref=EXCLUDED.evidence_ref,
+          event_at=EXCLUDED.event_at,updated_at=now()
+      WHERE julie_marketing_consent.event_at IS NULL
+        OR julie_marketing_consent.event_at < EXCLUDED.event_at`,
+      [phoneKey,messageId,when]);
     return true;
   }
-  async function optOut(phone, messageId) {
+  async function optOut(phone, messageId, timestamp) {
     const phoneKey = normalizeJuliePhone(phone);
-    if (!phoneKey) return false;
+    const when = eventTime(timestamp);
+    if (!phoneKey || !when) return false;
     await ensureSchema();
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query(`INSERT INTO julie_marketing_consent(phone_key,allowed,source,evidence_ref)
-        VALUES ($1,false,'whatsapp_optout',$2) ON CONFLICT (phone_key) DO UPDATE
-        SET allowed=false, source='whatsapp_optout', evidence_ref=EXCLUDED.evidence_ref, updated_at=now()`, [phoneKey, messageId || null]);
-      await client.query(`UPDATE julie_followup_queue SET status='suppressed',reason='optout',updated_at=now()
+      const changed = await client.query(`INSERT INTO julie_marketing_consent(phone_key,allowed,source,evidence_ref,event_at)
+        VALUES ($1,false,'whatsapp_optout',$2,$3) ON CONFLICT (phone_key) DO UPDATE
+        SET allowed=false, source='whatsapp_optout', evidence_ref=EXCLUDED.evidence_ref,
+            event_at=EXCLUDED.event_at,updated_at=now()
+        WHERE julie_marketing_consent.event_at IS NULL
+          OR julie_marketing_consent.event_at <= EXCLUDED.event_at`, [phoneKey, messageId || null, when]);
+      if (changed.rowCount) await client.query(`UPDATE julie_followup_queue SET status='suppressed',reason='optout',updated_at=now()
         WHERE phone_key=$1 AND status IN ('pending','ready')`, [phoneKey]);
       await client.query("COMMIT");
       return true;

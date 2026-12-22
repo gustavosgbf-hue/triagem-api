@@ -7,6 +7,8 @@ import Stripe from "stripe";
 import express from "express";
 import { createJuliePostcare, isJulieOptIn, isJulieOptOut, julieMessageText } from "./julie-postcare.js";
 import { resolveJulieIdentity } from "./julie-identity.js";
+import { createJuliePublicReception } from "./julie-public.js";
+import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
 import cors from "cors";
 import { google } from "googleapis";
 import pg from "pg";
@@ -14964,16 +14966,25 @@ async function julieTestResolve(input, previous, isButton, session, identity) {
 // Administrative-only summary; never disclose identity matches in a WhatsApp response.
 // Production patient access still requires the existing app/web authentication flow.
 const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
+const juliePublicReception = createJuliePublicReception(pool);
 
-// Persistent post-care outbox: internal readiness only. No message sending capability.
+// Consent-gated post-care outbox; outbound templates require a separate explicit activation flag.
 const juliePostcare = createJuliePostcare(pool, {
   queueEnabled: process.env.JULIE_POSTCARE_QUEUE_ENABLED !== "false"
 });
 juliePostcare.start();
+const julieTemplateDispatcher = createJulieTemplateDispatcher(pool, {
+  enabled: process.env.JULIE_POSTCARE_DISPATCH_ENABLED === "true",
+  token: process.env.JULIE_WHATSAPP_TOKEN || process.env.WHATSAPP_TOKEN,
+  phoneId: process.env.JULIE_PHONE_NUMBER_ID,
+  accountId: process.env.JULIE_WABA_ID
+});
+julieTemplateDispatcher.start();
 app.get("/api/admin/julie/postcare", checkAdmin, async (_req, res) => {
   try {
     res.json({
-      ok: true, dispatchEnabled: false,
+      ok: true, publicEnabled: process.env.JULIE_PUBLIC_MODE === "true",
+      dispatchEnabled: julieTemplateDispatcher.configured,
       queueEnabled: process.env.JULIE_POSTCARE_QUEUE_ENABLED !== "false",
       timing: { postConsultMinutes: 10, servicesDays: 3 },
       groups: await juliePostcare.stats()
@@ -15009,8 +15020,8 @@ app.post("/webhook", async (req, res) => {
         for (const message of value.messages || []) {
           const input = julieMessageText(message);
           if (typeof input === "string" && message.id) {
-            if (isJulieOptOut(input)) await juliePostcare.optOut(message.from, message.id);
-            else if (isJulieOptIn(input)) await juliePostcare.optIn(message.from, message.id);
+            if (isJulieOptOut(input) && !(julieTestNormalizePhone(message.from) === allowed && String(julieTestStates.get(allowed) || "").startsWith("owner_") && input.trim().toLowerCase() === "sair")) await juliePostcare.optOut(message.from, message.id, message.timestamp);
+            else if (isJulieOptIn(input)) await juliePostcare.optIn(message.from, message.id, message.timestamp);
           }
         }
       }
@@ -15020,23 +15031,28 @@ app.post("/webhook", async (req, res) => {
     return res.sendStatus(503);
   }
   res.sendStatus(200);
-  if (process.env.JULIE_TEST_MODE !== "true" || !allowed || !token) return;
+  const publicOn = process.env.JULIE_PUBLIC_MODE === "true";
+  if (!token || (!publicOn && (process.env.JULIE_TEST_MODE !== "true" || !allowed))) return;
   try {
     for (const entry of req.body.entry || []) {
       for (const change of entry.changes || []) {
         const value = change.value;
         if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
         for (const message of value.messages || []) {
-          const input = message.type === "text" ? message.text?.body :
-            message.type === "interactive" && message.interactive?.type === "button_reply" ?
-              message.interactive.button_reply?.id : null;
-          if (!message.id || typeof input !== "string" || isJulieOptOut(input) || isJulieOptIn(input)) continue;
+          const input = julieMessageText(message);
+          if (!message.id || typeof input !== "string") continue;
           const from = julieTestNormalizePhone(message.from);
-          if (!from || from !== allowed) continue;
+          if (!from) continue;
+          const isTestSender = process.env.JULIE_TEST_MODE === "true" && from === allowed;
+          if (!isTestSender && !publicOn) continue;
+          const consentCommand = isJulieOptOut(input) || isJulieOptIn(input);
+          if (isTestSender && consentCommand &&
+              !(input.trim().toLowerCase() === "sair" && String(julieTestStates.get(from) || "").startsWith("owner_"))) continue;
           const now = Date.now();
           // Scope replay protection to test traffic; expire after 24h and bound memory.
           for (const [id, time] of julieTestSeen) if (now - time > 86400000) julieTestSeen.delete(id);
-          if (julieTestSeen.has(message.id) || julieTestSeen.size >= 2000) continue;
+          if (julieTestSeen.has(message.id)) continue;
+          if (julieTestSeen.size >= 2000) julieTestSeen.delete(julieTestSeen.keys().next().value);
           const time = Number(message.timestamp) * 1000;
           if (!Number.isFinite(time) || now - time > 300000 || time - now > 60000) continue;
           julieTestSeen.set(message.id, now);
@@ -15046,34 +15062,52 @@ app.post("/webhook", async (req, res) => {
           julieTestLocks.set(from, lock);
           try {
           if (prior) await prior;
-           const session = julieDemoSession(from);
-           // Read-only match for the authorized test sender, never sent to the LLM.
-           // If a doctor owns any matching attendance, suppress patient automation.
-           let identity;
-           try {
-             identity = await julieIdentityLookup(message.from);
-             console.info("[JULIE_IDENTITY]", { kind: identity.kind, dependentChoice: identity.patientChoiceRequired === true, blocked: identity.blockAI });
-           } catch (error) {
-             // Fail closed on database errors: no patient-facing automation while uncertain.
-             console.warn("[JULIE_IDENTITY] unavailable", error?.code || error?.name);
-             identity = { blockAI: true };
-           }
-           const state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session, identity);
-          julieTestStates.set(from, state.stage);
-          console.log("[JULIE_TEST] Authorized test message received.");
-          if (!state.reply) continue;
+           // The owner's full test/admin simulator remains isolated from public traffic.
+          // Public traffic never calls the simulator, financial API or patient-record tools.
+          let state;
+          if (isTestSender) {
+            const session = julieDemoSession(from);
+            let identity;
+            try {
+              identity = await julieIdentityLookup(message.from);
+              console.info("[JULIE_IDENTITY]", { kind: identity.kind, dependentChoice: identity.patientChoiceRequired === true, blocked: identity.blockAI });
+            } catch (error) {
+              console.warn("[JULIE_IDENTITY] unavailable", error?.code || error?.name);
+              identity = { blockAI: true };
+            }
+            state = await julieTestResolve(input, julieTestStates.get(from), message.type === "interactive", session, identity);
+            julieTestStates.set(from, state.stage);
+          } else if (consentCommand) {
+            state = { reply: isJulieOptOut(input) ?
+              "Certo! Não enviaremos mais convites sobre aplicativo ou serviços. Se precisar de atendimento, continuo por aqui. 💚" :
+              "Autorização registrada! 💚 Você pode cancelar a qualquer momento enviando PARAR." };
+          } else {
+            // Never interrupt an active doctor's conversation; DB errors silence the bot.
+            let blocked = true;
+            try {
+              const identity = await julieIdentityLookup(message.from);
+              blocked = identity.blockAI;
+            } catch (error) {
+              console.warn("[JULIE_PUBLIC] Identity lookup unavailable", error?.code || error?.name);
+            }
+            if (blocked) continue;
+            state = await juliePublicReception.handle(from, input);
+            console.info("[JULIE_PUBLIC] Reception intent", { kind: state.kind, replied: !!state.reply });
+          }
+          if (!state?.reply) continue;
           const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
             method: "POST",
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
             body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: message.from, ...(state.interactive ? { type: "interactive", interactive: state.interactive } : { type: "text", text: { body: state.reply } }) })
           });
           const data = await response.json().catch(() => ({}));
-          console.log("[JULIE_TEST] Send result", { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
+          console.log(isTestSender ? "[JULIE_TEST] Send result" : "[JULIE_PUBLIC] Send result",
+            { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
           } finally { release(); if (julieTestLocks.get(from) === lock) julieTestLocks.delete(from); }
         }
       }
     }
   } catch (error) {
-    console.warn("[JULIE_TEST] Processing error", { name: error?.name || "Error" });
+    console.warn("[JULIE] Reception processing error", { name: error?.name || "Error" });
   }
 });

@@ -26,7 +26,7 @@ test('unknown and invalid number never yield patient data',async()=>{
   assert.equal((await resolveJulieIdentity(db([self]),'123')).kind,'unknown');
 });
 
-test('stale assumed consult from a year ago does not block current support',()=>{
+test('an assumed consult remains blocked until actually closed, regardless of age',()=>{
   const r=classifyJulieLinks([{...self,status:'assumido',assumido_em:'2025-01-01T00:00:00Z'}]);
-  assert.equal(r.blockAI,false);
+  assert.equal(r.blockAI,true);
 });

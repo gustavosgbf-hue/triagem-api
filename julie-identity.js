@@ -14,12 +14,12 @@ export function classifyJulieLinks(rows) {
   const validCPF = x => /^\d{11}$/.test(digits(x));
   const owners = rows.filter(r => validCPF(r.payer_cpf) || validCPF(r.patient_cpf));
   const ownerIds = new Set(rows.map(r => r.account_id).filter(x => x !== null && x !== undefined).map(String));
-  const payerCpfs = new Set(owners.map(r=>digits(r.payer_cpf || r.patient_cpf)).filter(validCPF));
+  const payerCpfs = new Set(owners.map(r=>validCPF(r.payer_cpf) ? digits(r.payer_cpf) : digits(r.patient_cpf)).filter(validCPF));
   const allAccountLinked = ownerIds.size === 1 && rows.every(r => r.account_id != null && String(r.account_id) === [...ownerIds][0]);
   const allPayerLinked = payerCpfs.size === 1 && owners.length === rows.length && ownerIds.size <= 1;
   const known = rows.length <= 50 && (allAccountLinked || allPayerLinked);
-  const active = rows.some(r => r.status === 'assumido' &&
-    (!r.assumido_em || (Number.isFinite(Date.parse(r.assumido_em)) && Date.now() - Date.parse(r.assumido_em) < 72 * 60 * 60 * 1000)));
+  // Do not resume automation merely because 72 hours elapsed: doctor handoff lasts until closed.
+  const active = rows.some(r => r.status === 'assumido');
   return { kind: known ? 'linked' : 'ambiguous', blockAI: active, verified: false,
     // No IDs, names, CPF or clinical data leave this resolver until identity verification.
     patientChoiceRequired: known && new Set(rows.map(r=>digits(r.patient_cpf))).size > 1,

@@ -35,9 +35,9 @@ test("explicit WhatsApp optin requires precise affirmative message and saves evi
   assert.equal(isJulieOptIn("AUTORIZO MENSAGENS DA CONSULTAJÁ24H SOBRE APLICATIVO E SERVIÇOS"),true);
   assert.equal(isJulieOptIn("sim"),false);
   const pool=fakePool(false);const worker=createJuliePostcare(pool);
-  assert.equal(await worker.optIn("5598991344646","wamid-confirmed"),true);
+  assert.equal(await worker.optIn("5598991344646","wamid-confirmed","1790000000"),true);
   const insert=pool.calls.find(c=>c.sql.includes("whatsapp_explicit_optin"));
-  assert.deepEqual(insert.p,["559891344646","wamid-confirmed"]);
+  assert.deepEqual(insert.p,["559891344646","wamid-confirmed",new Date(1790000000*1000).toISOString()]);
 });
 test("no verified optin means no queued communications",async()=>{
   const pool=fakePool(false); const worker=createJuliePostcare(pool);
@@ -73,7 +73,7 @@ test("cancelled, refunded, unpaid, unrecognized platform and undelivered renewal
 });
 test("optout persists and suppresses pending and ready jobs in one transaction",async()=>{
   const pool=fakePool(true);const worker=createJuliePostcare(pool);
-  assert.equal(await worker.optOut("5598991344646","wamid-test"),true);
+  assert.equal(await worker.optOut("5598991344646","wamid-test","1790000001"),true);
   assert.equal(pool.calls.some(c=>c.sql==="BEGIN"),true);
   assert.equal(pool.calls.some(c=>c.sql.includes("UPDATE julie_followup_queue SET status='suppressed'")),true);
   assert.equal(pool.calls.some(c=>c.sql==="COMMIT"),true);
