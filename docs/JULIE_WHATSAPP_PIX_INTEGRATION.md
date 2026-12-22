@@ -11,8 +11,8 @@ O fluxo é exclusivo da **consulta clínica por chat de R$ 49,90** para o própr
 Renovações, agendamentos de especialistas, pagamentos de terceiros e vídeo continuam
 nos fluxos existentes.
 
-1. O paciente escolhe **Continuar aqui**, informa nome, CPF válido e motivo resumido.
-2. Antes de gerar cobrança, confere os dados, valor e termos; confirmação explícita.
+1. O paciente escolhe **Continuar aqui**, informa nome e CPF válido. A Julie exige confirmação com código de 6 dígitos (5 minutos, uso único, até 6 tentativas), preferencialmente pelo WhatsApp, e por e-mail **já cadastrado** como alternativa. Apenas CPF com cadastro único e telefone correspondente pode utilizar este checkout: cadastros novos ou divergentes seguem para aplicativo/site ou equipe. O código não autentica sessão web nem cria/vincula contas.
+2. Após confirmar o código, informa motivo resumido, confere dados, valor e termos e confirma explicitamente. A comprovação do código vale 15 minutos para iniciar o Pix.
 3. O sistema cria uma pré-fila, verifica bloqueio/restrições e busca cobrança ativa
    ou atendimento já pago, antes de chamar o PagBank.
 4. Uma atualização atômica bloqueia cobrança duplicada por mensagens simultâneas.
@@ -34,8 +34,8 @@ nos fluxos existentes.
 - Bloqueios e limites atuais da clínica são validados antes do pagamento.
 - A integração não altera o token/identidade do número legado nem o checkout do site.
 - O telefone WhatsApp é canal de comunicação, **não prova identidade jurídica** nem
-  autoriza acesso indiscriminado a dados de familiares. Validar identidade,
-  permissões e vinculação antes de ativar para pacientes reais.
+  autoriza acesso indiscriminado a dados de familiares. O OTP limita o fluxo ao CPF cadastrado com telefone correspondente, sem acesso a prontuário/documentos. Representantes legais, dependentes e números divergentes exigem fluxo separado de validação antes de ativar para pacientes reais.
+- O envio pelo WhatsApp depende de template de **autenticação** aprovado pela Meta e das configurações existentes `WHATSAPP_OTP_ATIVO=1`, `WHATSAPP_OTP_TEMPLATE`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`; caso indisponível, escolher e-mail cadastrado. Não habilitar automaticamente o template nem o piloto Pix.
 - O relay atual cobre **mensagens de texto** da rota `/api/chat/enviar`; anexos,
   mídias, documentos e outros canais do médico ainda precisam de testes/integracão.
 - Falta validar com o PagBank em homologação ou piloto controlado e testar

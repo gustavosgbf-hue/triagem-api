@@ -9,6 +9,7 @@ import { createJuliePostcare, isJulieOptIn, isJulieOptOut, julieMessageText } fr
 import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
+import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
 import cors from "cors";
@@ -14923,9 +14924,21 @@ async function julieSendOfficial(to, payload) {
   return data.messages[0].id;
 }
 const julieSendText=(to,body)=>julieSendOfficial(to,{type:"text",text:{body}});
+const julieVerifyOtp=createJulieIdentityOtp(pool,{sendEmail:async(email,code)=>{
+  if(!process.env.RESEND_API_KEY)throw Error("julie_email_unavailable");
+  const response=await fetch("https://api.resend.com/emails",{
+    method:"POST",headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,"Content-Type":"application/json"},
+    body:JSON.stringify({from:RESEND_DEFAULT_FROM,to:[email],subject:"Seu código de acesso | ConsultaJá24h",
+      text:`Seu código de confirmação da ConsultaJá24h é ${code}. Ele expira em 5 minutos. Se não solicitou, ignore.`}),
+    signal:AbortSignal.timeout(12000)
+  });
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok||!data.id)throw Error("julie_email_not_accepted");
+}});
 const julieWhatsappCheckout = createJulieWhatsappCheckout(pool,{
   enabled:JULIE_WHATSAPP_PIX_ENABLED,
   canStart:juliePixAllowed,
+  verifyIdentity:julieVerifyOtp,
   sendMessage:julieSendText,
   siteUrl:"https://consultaja24h.com.br",
   canBill:async ({id,cpf,recipient})=>{

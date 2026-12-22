@@ -8,10 +8,10 @@ function fakePool() {
  const pool={
   async query(q,p=[]) {
    const s=String(q).trim();
-   if(s==="BEGIN"||s==="COMMIT"||s==="ROLLBACK"||s.startsWith("CREATE TABLE"))return result();
+   if(s==="BEGIN"||s==="COMMIT"||s==="ROLLBACK"||s.startsWith("CREATE TABLE")||s.startsWith("ALTER TABLE"))return result();
    if(s.startsWith("SELECT * FROM julie_wa_sessions"))return result(data.session?[data.session]:[]);
    if(s.startsWith("INSERT INTO julie_wa_sessions")) {
-    data.session={phone_key:p[0],recipient:p[1],stage:"name",patient_name:null,patient_cpf:null,complaint:null,atendimento_id:null,order_id:null};
+    data.session={phone_key:p[0],recipient:p[1],stage:"name",patient_name:null,patient_cpf:null,complaint:null,atendimento_id:null,order_id:null,verified_at:null};
     return result([data.session]);
    }
    if(s.startsWith("UPDATE julie_wa_sessions SET stage=$2")) {
@@ -20,8 +20,12 @@ function fakePool() {
      data.session[m[1]]=p[Number(m[2])-1];
     return result([data.session]);
    }
+   if(s.startsWith("UPDATE julie_wa_sessions SET stage='complaint',verified_at=")) {
+    if(data.session.stage!=="verify_code")return result();
+    data.session.stage="complaint";data.session.verified_at=new Date();return result([data.session]);
+   }
    if(s.includes("SET stage='charging'")) {
-    if(data.session.stage!=="confirm")return result();
+    if(data.session.stage!=="confirm"||!(data.session.verified_at instanceof Date)||Date.now()-data.session.verified_at.getTime()>15*60000)return result();
     data.session.stage="charging";
     return result([data.session]);
    }
@@ -91,7 +95,7 @@ test("WhatsApp wizard creates a single Pix and relays confirmed care exactly onc
  const {pool,data}=fakePool();
  const checkout=createJulieWhatsappCheckout(pool,{
   enabled:true,qrLink:id=>"https://example.test/qr/"+id,
-  canBill:async()=>({ok:true}),canStart:()=>true,
+  canBill:async()=>({ok:true}),canStart:()=>true,verifyIdentity:async()=>({ok:true}),
   createOrder:async args=>{data.orders.push(args);return {orderId:"OR_TEST_1",code:"000201010211PIX-CODE",expiresAt:new Date(Date.now()+1800000)};},
   sendMessage:async(to,body)=>{data.sent.push({to,body});}
  });
@@ -100,7 +104,9 @@ test("WhatsApp wizard creates a single Pix and relays confirmed care exactly onc
  assert.equal((await checkout.handle(phone,phone,"Gus","m2")).kind,"wa_name");
  assert.equal((await checkout.handle(phone,phone,"Maria da Silva","m3")).kind,"wa_cpf");
  assert.equal((await checkout.handle(phone,phone,"00000000000","m4")).kind,"wa_cpf");
- assert.equal((await checkout.handle(phone,phone,"52998224725","m5")).kind,"wa_complaint");
+ assert.equal((await checkout.handle(phone,phone,"52998224725","m5")).kind,"wa_verify");
+ assert.equal((await checkout.handle(phone,phone,"julie_wa_otp_whatsapp","m5a")).kind,"wa_verify_code");
+ assert.equal((await checkout.handle(phone,phone,"123456","m5b")).kind,"wa_complaint");
  assert.equal((await checkout.handle(phone,phone,"Estou com dor de cabeça","m6")).kind,"wa_confirm");
  const pix=await checkout.handle(phone,phone,"julie_wa_confirm","m7");
  assert.equal(pix.kind,"wa_pix");
@@ -126,11 +132,13 @@ test("WhatsApp wizard creates a single Pix and relays confirmed care exactly onc
 });
 test("uncertain PagBank outcome cannot be retried into duplicate orders",async()=>{
  const {pool,data}=fakePool();
- const checkout=createJulieWhatsappCheckout(pool,{enabled:true,canBill:async()=>({ok:true}),canStart:()=>true,createOrder:async args=>{data.orders.push(args);throw Error("provider_timeout");}});
+ const checkout=createJulieWhatsappCheckout(pool,{enabled:true,canBill:async()=>({ok:true}),canStart:()=>true,verifyIdentity:async()=>({ok:true}),createOrder:async args=>{data.orders.push(args);throw Error("provider_timeout");}});
  const phone="5598991234567";
  await checkout.handle(phone,phone,"julie_whatsapp","m1");
  await checkout.handle(phone,phone,"Maria da Silva","m2");
  await checkout.handle(phone,phone,"52998224725","m3");
+ await checkout.handle(phone,phone,"julie_wa_otp_email","m3a");
+ await checkout.handle(phone,phone,"123456","m3b");
  await checkout.handle(phone,phone,"Quero uma consulta","m4");
  assert.equal((await checkout.handle(phone,phone,"julie_wa_confirm","m5")).kind,"wa_payment_review");
  assert.equal((await checkout.handle(phone,phone,"julie_whatsapp","m6")).kind,"wa_payment_review");
@@ -139,11 +147,13 @@ test("uncertain PagBank outcome cannot be retried into duplicate orders",async()
 
 test("no payment without clinic eligibility guard",async()=>{
  const {pool,data}=fakePool();
- const checkout=createJulieWhatsappCheckout(pool,{enabled:true,canStart:()=>true,createOrder:async()=>{throw Error("must_not_call_provider");}});
+ const checkout=createJulieWhatsappCheckout(pool,{enabled:true,canStart:()=>true,verifyIdentity:async()=>({ok:true}),createOrder:async()=>{throw Error("must_not_call_provider");}});
  const phone="5598991234567";
  await checkout.handle(phone,phone,"julie_whatsapp","m1");
  await checkout.handle(phone,phone,"Maria da Silva","m2");
  await checkout.handle(phone,phone,"52998224725","m3");
+ await checkout.handle(phone,phone,"julie_wa_otp_email","m3a");
+ await checkout.handle(phone,phone,"123456","m3b");
  await checkout.handle(phone,phone,"Preciso de avaliação","m4");
  assert.equal((await checkout.handle(phone,phone,"julie_wa_confirm","m5")).kind,"wa_blocked");
  assert.equal(data.fila.status,"cancelado");

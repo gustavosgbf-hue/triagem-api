@@ -20,14 +20,14 @@ const button=(kind,reply,opts=[]) => ({kind,reply,interactive:opts.length ? {
   type:"button",body:{text:reply.slice(0,1024)},action:{buttons:opts.map(([id,title])=>({type:"reply",reply:{id,title}}))}
 }:undefined});
 const back=[["julie_wa_cancel","Cancelar"],["julie_menu","Menu"]];
-export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,sendMessage,qrLink,canBill,canStart=()=>false,siteUrl="https://consultaja24h.com.br"}={}) {
+export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,sendMessage,qrLink,canBill,canStart=()=>false,verifyIdentity,siteUrl="https://consultaja24h.com.br"}={}) {
   let schema;
   const ensure=()=>{
     if(!schema) schema=(async()=>{
       await pool.query(`CREATE TABLE IF NOT EXISTS julie_wa_sessions (
         phone_key text PRIMARY KEY, recipient text NOT NULL, stage text NOT NULL DEFAULT 'name',
         patient_name text, patient_cpf text, complaint text, atendimento_id integer UNIQUE,
-        order_id text, updated_at timestamptz NOT NULL DEFAULT now()
+        order_id text, verified_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
       )`);
       await pool.query(`CREATE TABLE IF NOT EXISTS julie_wa_message_ids (
         provider_id text PRIMARY KEY, atendimento_id integer NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
@@ -36,6 +36,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
         message_id integer PRIMARY KEY, atendimento_id integer NOT NULL,
         status text NOT NULL DEFAULT 'claimed', created_at timestamptz NOT NULL DEFAULT now()
       )`);
+      await pool.query("ALTER TABLE julie_wa_sessions ADD COLUMN IF NOT EXISTS verified_at timestamptz");
     })().catch(e=>{schema=null;throw e});
     return schema;
   };
@@ -51,9 +52,10 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     const row=await get(phone);
     if(row && ["charging","awaiting_payment","payment_review"].includes(row.stage))return paymentPending(row);
     if(row && ["paid","active"].includes(row.stage))return button("wa_paid","Seu atendimento já está registrado. Pode continuar por aqui; não é necessário pagar outra vez.");
+    if(row && ["name","cpf","verify","verify_code","complaint","confirm"].includes(row.stage))return button("wa_continue","Vamos continuar seu cadastro. "+(row.stage==="verify"?"Para verificar sua identidade, responda WHATSAPP ou EMAIL.":row.stage==="verify_code"?"Informe o código de 6 dígitos enviado.":row.stage==="name"?"Informe o nome completo do paciente.":row.stage==="cpf"?"Informe o CPF do paciente.":row.stage==="complaint"?"Conte brevemente o motivo da consulta.":"Confirme a solicitação ou cancele."),back);
     await pool.query(`INSERT INTO julie_wa_sessions (phone_key,recipient,stage) VALUES ($1,$2,'name')
       ON CONFLICT(phone_key) DO UPDATE SET recipient=excluded.recipient,stage='name',
-      patient_name=NULL,patient_cpf=NULL,complaint=NULL,atendimento_id=NULL,order_id=NULL,updated_at=now()`,[phone,recipient]);
+      patient_name=NULL,patient_cpf=NULL,complaint=NULL,atendimento_id=NULL,order_id=NULL,verified_at=NULL,updated_at=now()`,[phone,recipient]);
     return button("wa_name","Podemos iniciar a consulta por aqui! 💚\n\nConsulta clínica por chat: R$ 49,90. Primeiro, me diga o *nome completo do paciente*.\n\nSe é para outra pessoa ou precisa de consulta especializada, use o site.\n"+siteUrl+"/consulta/",back);
   }
   async function paymentPending(row) {
@@ -71,9 +73,13 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
   async function createPix(phone) {
     // Claim first: concurrent messages and retries cannot create two PagBank orders.
     const claimed=await pool.query(`UPDATE julie_wa_sessions SET stage='charging',updated_at=now()
-      WHERE phone_key=$1 AND stage='confirm'
+      WHERE phone_key=$1 AND stage='confirm' AND verified_at>now()-interval '15 minutes'
       RETURNING patient_name,patient_cpf,complaint,recipient`,[phone]);
-    if(!claimed.rowCount)return paymentPending(await get(phone));
+    if(!claimed.rowCount){
+      const current=await get(phone);
+      if(current?.stage==='confirm')return button('wa_verify_expired','Sua verificação expirou. Para sua segurança, valide o código novamente antes de gerar um Pix.',[["julie_wa_reverify","Verificar novamente"],["julie_wa_cancel","Cancelar"]]);
+      return current?paymentPending(current):null;
+    }
     const row=claimed.rows[0];
     try {
       const triagem=triagemWhatsapp(row.complaint);
@@ -121,11 +127,11 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     if(urgent && !["paid","active"].includes(row.stage))
       return button("wa_urgent","Se há risco imediato, procure um pronto-socorro ou ligue 192 (SAMU). Não aguarde resposta médica pelo WhatsApp.");
     if(t==="julie_humano" && !["paid","active"].includes(row.stage))return null;
-    if((t==="julie_menu"||t==="menu") && ["name","cpf","complaint","confirm"].includes(row.stage)){
+    if((t==="julie_menu"||t==="menu") && ["name","cpf","verify","verify_code","complaint","confirm"].includes(row.stage)){
       await update(phone,"closed");
       return button("wa_cancel","Combinado! Nenhuma cobrança foi criada. Para outras opções, escreva MENU.");
     }
-    if(t==="julie_wa_cancel" && ["name","cpf","complaint","confirm"].includes(row.stage)) {
+    if(t==="julie_wa_cancel" && ["name","cpf","verify","verify_code","complaint","confirm"].includes(row.stage)) {
       await update(phone,"closed");
       return button("wa_cancel","Tudo certo! Não foi gerada nenhuma cobrança. Quando precisar, escreva MENU.");
     }
@@ -165,8 +171,26 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     if(row.stage==="cpf") {
       const cpf=clean(input).replace(/\D/g,"");
       if(!validCpf(cpf))return button("wa_cpf","Não consegui validar esse CPF. Confira os 11 dígitos e envie novamente, por favor.",back);
-      await update(phone,"complaint",{patient_cpf:cpf});
-      return button("wa_complaint","Perfeito. Em poucas palavras, qual é o motivo da consulta? O médico fará as perguntas clínicas necessárias depois. 💚",back);
+      await update(phone,"verify",{patient_cpf:cpf});
+      return button("wa_verify","Antes de prosseguir, precisamos confirmar o cadastro. Prefere receber um código pelo WhatsApp ou pelo e-mail já vinculado ao CPF? 💚", [["julie_wa_otp_whatsapp","WhatsApp"],["julie_wa_otp_email","E-mail"],["julie_wa_cancel","Cancelar"]]);
+    }
+    if(row.stage==="verify") {
+      if(!verifyIdentity)return button("wa_verify_unavailable","A verificação está indisponível neste momento. Nenhum Pix será gerado. Você pode iniciar sua consulta pelo site.",back);
+      const channel=["julie_wa_otp_whatsapp","whatsapp"].includes(t)?"whatsapp":["julie_wa_otp_email","email","e-mail"].includes(t)?"email":null;
+      if(!channel)return button("wa_verify","Escolha como receber o código de verificação.",[["julie_wa_otp_whatsapp","WhatsApp"],["julie_wa_otp_email","E-mail"],["julie_wa_cancel","Cancelar"]]);
+      const result=await verifyIdentity({action:"send",phone,recipient:row.recipient,cpf:row.patient_cpf,channel});
+      if(!result?.ok)return button("wa_verify_error",result?.message||"Não foi possível enviar o código. Confira seus dados ou escolha outro canal.",[["julie_wa_otp_whatsapp","WhatsApp"],["julie_wa_otp_email","E-mail"],["julie_wa_cancel","Cancelar"]]);
+      await update(phone,"verify_code");
+      return button("wa_verify_code","Enviei um código de 6 dígitos para "+(channel==="email"?"o e-mail cadastrado":"este WhatsApp")+". Digite o código recebido (válido por 5 minutos).", [["julie_wa_otp_email","Usar e-mail"],["julie_wa_cancel","Cancelar"]]);
+    }
+    if(row.stage==="verify_code") {
+      if(["julie_wa_otp_email","email","e-mail"].includes(t)){await update(phone,"verify");return handle(phone,recipient,"julie_wa_otp_email",messageId);}
+      if(["julie_wa_otp_whatsapp","whatsapp"].includes(t)){await update(phone,"verify");return handle(phone,recipient,"julie_wa_otp_whatsapp",messageId);}
+      if(!/^\d{6}$/.test(clean(input)))return button("wa_verify_code","Informe os 6 dígitos do código recebido. Para trocar de canal, responda EMAIL ou WHATSAPP.",[["julie_wa_otp_email","Usar e-mail"],["julie_wa_cancel","Cancelar"]]);
+      const result=await verifyIdentity?.({action:"check",phone,recipient:row.recipient,cpf:row.patient_cpf,code:clean(input)});
+      if(!result?.ok)return button("wa_verify_error",result?.message||"Código inválido ou expirado. Para pedir outro, responda EMAIL ou WHATSAPP.",[["julie_wa_otp_email","Usar e-mail"],["julie_wa_cancel","Cancelar"]]);
+      await pool.query("UPDATE julie_wa_sessions SET stage='complaint',verified_at=now(),updated_at=now() WHERE phone_key=$1 AND stage='verify_code'",[phone]);
+      return button("wa_complaint","Cadastro confirmado! 💚 Agora conte brevemente o motivo da consulta. O médico fará as perguntas clínicas necessárias depois.",back);
     }
     if(row.stage==="complaint") {
       const complaint=clean(input).replace(/[\r\n]+/g," ").slice(0,550);
@@ -178,6 +202,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
         siteUrl+"/termos/\n\nPosso gerar o Pix?",[["julie_wa_confirm","Gerar Pix"],["julie_wa_cancel","Cancelar"]]);
     }
     if(row.stage==="confirm") {
+      if(t==="julie_wa_reverify"){await update(phone,"verify");return button("wa_verify","Escolha como receber um novo código.",[["julie_wa_otp_whatsapp","WhatsApp"],["julie_wa_otp_email","E-mail"],["julie_wa_cancel","Cancelar"]]);}
       if(t==="julie_wa_confirm"||t==="confirmar"||t==="gerar pix")return createPix(phone);
       return button("wa_confirm","Para criar a cobrança de R$ 49,90, toque em Gerar Pix. Se quiser desistir, toque em Cancelar.",[["julie_wa_confirm","Gerar Pix"],["julie_wa_cancel","Cancelar"]]);
     }
