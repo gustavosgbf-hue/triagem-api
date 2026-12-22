@@ -9,6 +9,7 @@ import { createJuliePostcare, isJulieOptIn, isJulieOptOut, julieMessageText } fr
 import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
+import { installSmartRenewal } from "./julie-smart-renewal.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
@@ -14185,6 +14186,7 @@ app.get('/api/reviews', async (req, res) => {
 
 const PORT = process.env.PORT || 10000;
 
+installSmartRenewal(app,pool,{enabled:process.env.JULIE_SMART_RENEWAL_ENABLED === "true",secret:process.env.JWT_SECRET});
 app.listen(PORT, '0.0.0.0', () => {
   console.log("Servidor rodando na porta", PORT);
   if (envBool("GOOGLE_ADS_CAMPAIGN_AUDIT_ON_START", false)) {
