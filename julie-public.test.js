@@ -23,6 +23,10 @@ test("public services use approved-domain URL CTA and correct button routing",()
   assert.equal(new URL(url).hostname,"consultaja24h.com.br");
  }
  assert.equal(publicJulieReply("julie_consulta").interactive.action.buttons.length,3);
+ const wa=publicJulieReply("julie_consulta",false,{whatsappEnabled:true});
+ assert.equal(wa.interactive.action.buttons[2].reply.id,"julie_whatsapp");
+ assert.doesNotMatch(publicJulieReply("oi",false,{greeted:true}).reply,/Sou a Julie/);
+ assert.match(publicJulieReply("Quero falar com o doutor").reply,/já realizou ou gostaria/);
  assert.equal(publicJulieReply("julie_whatsapp").kind,"whatsapp_not_ready");
  assert.doesNotMatch(publicJulieReply("julie_whatsapp").reply,/ger[ae]i pix|pix gerado/i);
 });
@@ -55,7 +59,8 @@ test("specialties recognize abbreviations and avoid imaginary appointments",()=>
  const fixture=[{nome_exibicao:"Dra. Teste",especialidade:"psiquiatria",crm:"1234",uf:"SP",rqe:"2345",valor_consulta:250,disponibilidade:[new Date(Date.now()+86400000).toISOString()]}];
  const x=specialistReply(fixture,"psiquiatria");
  assert.match(x.reply,/Dra. Teste/);
- assert.match(x.reply,/RQE informado no cadastro/);
+ assert.match(x.reply,/RQE 2345/);
+ assert.doesNotMatch(specialistReply([{...fixture[0],rqe:null}],"psiquiatria").reply,/RQE não informado/i);
  assert.match(x.reply,/R\$\s+250,00/);
  assert.match(x.reply,/Próximos horários/);
  assert.doesNotMatch(x.reply,/está disponível agora/i);

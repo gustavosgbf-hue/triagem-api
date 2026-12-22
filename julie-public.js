@@ -30,8 +30,8 @@ function link(reply, kind, title, url) {
     action:{name:"cta_url",parameters:{display_text:title,url}}
   }};
 }
-function menu() {
-  return buttons("Oi! Sou a Julie, da ConsultaJá24h. 💚\n\nComo posso ajudar você hoje?","menu",menuButtons);
+function menu(alreadyGreeted=false) {
+  return buttons(alreadyGreeted ? "Como posso ajudar agora? 💚" : "Oi! Sou a Julie, da ConsultaJá24h. 💚\n\nComo posso ajudar você hoje?","menu",menuButtons);
 }
 export function specialistReply(rows, specialty) {
   const title = specialty==="all" ? "especialistas" : specialty;
@@ -42,23 +42,22 @@ export function specialistReply(rows, specialty) {
     const times = (e.disponibilidade||[]).filter(x=>Number.isFinite(new Date(x).getTime()) && new Date(x).getTime()>Date.now()).slice(0,3);
     return [
       "*"+e.nome_exibicao+"* · "+e.especialidade,
-      e.crm ? "CRM "+(e.uf||"")+" "+e.crm : "CRM: consulte o perfil",
-      e.rqe ? "RQE informado no cadastro: "+e.rqe : "RQE não informado no cadastro",
-      Number(e.valor_consulta)>0 ? "Valor cadastrado: "+money.format(Number(e.valor_consulta)) : "",
+      e.crm ? "CRM-"+(e.uf||"") + " " + e.crm + (e.rqe ? " · RQE " + e.rqe : "") : "",
+      Number(e.valor_consulta)>0 ? "Consulta: "+money.format(Number(e.valor_consulta)) : "",
       times.length ? "Próximos horários: "+times.map(x=>format.format(new Date(x))).join(" · ") : "Sem horários agendáveis disponíveis no momento."
     ].filter(Boolean).join("\n");
   });
   const prefix=parts.length
-    ? "Encontrei estes profissionais de "+title+": 💚\n\n"+parts.join("\n\n")
+    ? "Estas são as opções que encontrei no catálogo: 💚\n\n"+parts.join("\n\n")
     : "Não encontrei profissionais de "+title+" publicados no catálogo neste momento.";
-  const note=parts.length?"\n\nHorários de Brasília, sujeitos a reserva. Disponibilidade imediata não confirmada.":"\n\nPosso mostrar as demais especialidades por aqui.";
+  const note=parts.length?"\n\nOs horários estão sujeitos à confirmação. Quer saber sobre alguma especialidade? Pode me dizer qual.":"\n\nPode me dizer outra especialidade que procura.";
   const reply=(prefix+note).slice(0,1024);
-  return buttons(reply,"specialists",[["julie_especialistas","Ver especialistas"],["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
+  return buttons(reply,"specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
 }
-export function publicJulieReply(input, paused=false) {
+export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false}={}) {
   const t=normalize(input);
   if (!t || t.length>1500) return {kind:"unsupported",reply:null,pause:false};
-  if (/^(menu|reiniciar|inicio|julie_menu)$/.test(t)) return menu();
+  if (/^(menu|reiniciar|inicio|julie_menu)$/.test(t)) return menu(greeted);
   if (paused) return {kind:"human_paused",reply:null,pause:true};
   if (/\b(dor no peito|falta de ar intensa|nao consigo respirar|avc|infarto|convulsao|suicid\w*|me matar|nao quero viver|desmaio|hemorragia)\b/.test(t))
     return {kind:"urgent",pause:true,reply:"Se há risco imediato, procure um pronto-socorro ou ligue 192 (SAMU). O WhatsApp não substitui atendimento de urgência."};
@@ -69,6 +68,8 @@ export function publicJulieReply(input, paused=false) {
   const support = existingProblem || (!buyingRenewal && /\b(meu atendimento|meu pedido|minha receita|meu atestado|preciso de ajuda com meu atendimento|julie_acompanhar)\b/.test(t));
   if (support)
     return {kind:"support",pause:true,reply:"Entendi que você precisa de ajuda com um atendimento existente. Não faça outro pagamento. Vou pausar minhas respostas para a equipe te atender por aqui. Para voltar à Julie, escreva MENU. 💚"};
+  if (/\b(falar|conversar|chamar)\b.{0,24}\b(dr|dra|doutor|doutora|medico|medica)\b/.test(t))
+    return buttons("É sobre uma consulta que você já realizou ou gostaria de iniciar um novo atendimento? 💚","doctor_contact",[["julie_acompanhar","Minha consulta"],["julie_consulta","Nova consulta"],["julie_menu","Menu principal"]]);
   if (/\b(dosagem|posologia|qual remedio|qual medicamento|sintomas?|diagnostico|febre|dor de|gravidez|prescrever|tratamento|receitar)\b/.test(t))
     return buttons("Questões clínicas devem ser avaliadas por um médico. Em caso de urgência, procure atendimento presencial. Deseja iniciar uma consulta?","medical",[["julie_consulta","Iniciar consulta"],["julie_humano","Falar com equipe"]]);
   if (/\b(novidades|receber mensagens|receber ofertas|quero receber|promocoes)\b/.test(t))
@@ -86,26 +87,26 @@ export function publicJulieReply(input, paused=false) {
   if (/^(julie_whatsapp|continuar por aqui)$|\b(tudo pelo whatsapp|pix aqui|consulta aqui)\b/.test(t))
     return buttons("Posso orientar você por aqui, mas o pagamento e a consulta médica ainda precisam começar pelo aplicativo ou pelo site. Não vou gerar Pix neste chat antes de termos o fluxo completo e seguro.","whatsapp_not_ready",[["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
   if (/^(julie_consulta)$|\b(preco|valor|quanto custa|consulta|consultar|medico online|atendimento online|pix|cartao|comecar)\b/.test(t))
-    return buttons("A consulta clínica online custa R$ 49,90, sem mensalidade. 💚\n\nEscolha como prefere começar:","consultation",[["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
-  if (/^(oi+|oie+|ola+|bom dia|boa tarde|boa noite|hey|julie|ajuda|hello|teste)[!.\s]*$/.test(t)) return menu();
-  return menu();
+    return buttons("A consulta clínica online custa R$ 49,90, sem mensalidade. 💚\n\nComo prefere começar?","consultation",whatsappEnabled ? [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_whatsapp","Continuar aqui"]] : [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
+  if (/^(oi+|oie+|ola+|bom dia|boa tarde|boa noite|hey|julie|ajuda|hello|teste)[!.\s]*$/.test(t)) return menu(greeted);
+  return menu(greeted);
 }
-export function createJuliePublicReception(pool, {lookupSpecialists} = {}) {
+export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnabled=false} = {}) {
   let schema;
   const ensure = () => {
     if (!schema) schema = pool.query(`CREATE TABLE IF NOT EXISTS julie_public_reception (
       phone_key text PRIMARY KEY, paused boolean NOT NULL DEFAULT false,
       window_started_at timestamptz NOT NULL DEFAULT now(),
-      reply_count integer NOT NULL DEFAULT 0, last_specialty text, updated_at timestamptz NOT NULL DEFAULT now()
-    )`).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS last_specialty text")).catch(e=>{schema=null;throw e});
+      reply_count integer NOT NULL DEFAULT 0, last_specialty text, greeted boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL DEFAULT now()
+    )`).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS last_specialty text")).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS greeted boolean NOT NULL DEFAULT false")).catch(e=>{schema=null;throw e});
     return schema;
   };
   async function handle(phoneKey, text) {
     await ensure();
     await pool.query("INSERT INTO julie_public_reception(phone_key) VALUES($1) ON CONFLICT DO NOTHING",[phoneKey]);
-    const row = (await pool.query("SELECT paused, window_started_at, reply_count, last_specialty FROM julie_public_reception WHERE phone_key=$1",[phoneKey])).rows[0];
+    const row = (await pool.query("SELECT paused, window_started_at, reply_count, last_specialty, greeted FROM julie_public_reception WHERE phone_key=$1",[phoneKey])).rows[0];
     if (!row) return {kind:"unavailable",reply:null};
-    let response = publicJulieReply(text, row.paused);
+    let response = publicJulieReply(text, row.paused, {greeted:row.greeted,whatsappEnabled});
     const said = normalize(text);
     const explicit = specialistIntent(text);
     const followup = row.last_specialty && /\b(agora|hoje|amanha|proximo|proximos|horario|horarios|tem vaga|quanto custa|preco|valor|rqe|crm|medico|medica)\b/.test(said);
@@ -123,7 +124,7 @@ export function createJuliePublicReception(pool, {lookupSpecialists} = {}) {
       await pool.query(`UPDATE julie_public_reception SET
         paused=$2, window_started_at=CASE WHEN $3 THEN now() ELSE window_started_at END,
         reply_count=CASE WHEN $3 THEN 1 ELSE reply_count+1 END,
-        last_specialty=CASE WHEN $5::boolean THEN NULL WHEN $4::text IS NOT NULL THEN $4 ELSE last_specialty END, updated_at=now()
+        last_specialty=CASE WHEN $5::boolean THEN NULL WHEN $4::text IS NOT NULL THEN $4 ELSE last_specialty END, greeted=true, updated_at=now()
         WHERE phone_key=$1`,[phoneKey,!!response.pause,fresh, specialty && ["specialists","specialists_unavailable"].includes(response.kind) ? specialty : null,response.kind==="menu"]);
     }
     return response;
