@@ -28,6 +28,10 @@ test("public services use approved-domain URL CTA and correct button routing",()
  assert.doesNotMatch(publicJulieReply("oi",false,{greeted:true}).reply,/Sou a Julie/);
  assert.match(publicJulieReply("Quero falar com o doutor").reply,/já realizou ou gostaria/);
  assert.equal(publicJulieReply("julie_whatsapp").kind,"whatsapp_not_ready");
+ const renewal=publicJulieReply("julie_renovacao");
+ assert.match(renewal.reply,/R\$ 59,90/);
+ assert.match(renewal.reply,/receita anterior/);
+ assert.doesNotMatch(renewal.reply,/R\$ 49,90/);
  assert.doesNotMatch(publicJulieReply("julie_whatsapp").reply,/ger[ae]i pix|pix gerado/i);
 });
 test("safety and existing support outrank renewal sales",()=>{

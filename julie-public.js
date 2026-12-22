@@ -75,7 +75,7 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
   if (/\b(novidades|receber mensagens|receber ofertas|quero receber|promocoes)\b/.test(t))
     return {kind:"consent_prompt",pause:false,reply:"Se deseja receber mensagens ocasionais da ConsultaJá24h sobre aplicativo e serviços, responda exatamente:\n\nAUTORIZO MENSAGENS DA CONSULTAJÁ24H SOBRE APLICATIVO E SERVIÇOS\n\nÉ opcional. Para cancelar, envie PARAR."};
   if (/^(julie_renovacao)$|\b(renovar|renovacao|receita anterior|receita controlada|receita azul|receita amarela|receita medica)\b/.test(t))
-    return link("Você pode solicitar renovação de receita pelo site, anexando a receita anterior quando necessário. A renovação depende da avaliação médica. 💚","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
+    return link("A renovação digital custa R$ 59,90 e depende de avaliação médica. Precisamos conferir a receita anterior e os dados clínicos antes de gerar o Pix. Você pode iniciar pelo formulário seguro. 💚","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
   if (/^(julie_especialistas)$|\b(especialista|psiquiatra|cardiologista|dermatologista|especialidades|agendamento|agendar|rqe)\b/.test(t))
     return buttons("Vou consultar os profissionais e horários disponíveis. 💚","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
   if (/\b(avaliar|avaliacao do aplicativo|avaliar app|deixar avaliacao)\b/.test(t))
