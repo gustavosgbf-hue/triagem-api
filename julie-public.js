@@ -3,8 +3,7 @@ export const JULIE_PUBLIC_LINKS = Object.freeze({
   app: "https://consultaja24h.com.br/baixar/",
   review: "https://consultaja24h.com.br/avaliar/",
   consultation: "https://consultaja24h.com.br/consulta/",
-  renewal: "https://consultaja24h.com.br/renovacao-de-receita/",
-  specialists: "https://consultaja24h.com.br/especialistas/"
+  renewal: "https://consultaja24h.com.br/renovacao-de-receita/"
 });
 const normalize = text => String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
 export function specialistIntent(input) {
@@ -52,10 +51,9 @@ export function specialistReply(rows, specialty) {
   const prefix=parts.length
     ? "Encontrei estes profissionais de "+title+": 💚\n\n"+parts.join("\n\n")
     : "Não encontrei profissionais de "+title+" publicados no catálogo neste momento.";
-  const note=parts.length?"\n\nHorários de Brasília, sujeitos a reserva. Disponibilidade imediata não confirmada.":"\n\nVocê pode conhecer as demais especialidades no catálogo.";
+  const note=parts.length?"\n\nHorários de Brasília, sujeitos a reserva. Disponibilidade imediata não confirmada.":"\n\nPosso mostrar as demais especialidades por aqui.";
   const reply=(prefix+note).slice(0,1024);
-  const url = sorted.length>0 && specialty!=="all" ? JULIE_PUBLIC_LINKS.specialists + specialty + "/" : JULIE_PUBLIC_LINKS.specialists;
-  return link(reply,"specialists","Ver especialistas",url);
+  return buttons(reply,"specialists",[["julie_especialistas","Ver especialistas"],["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
 }
 export function publicJulieReply(input, paused=false) {
   const t=normalize(input);
@@ -78,7 +76,7 @@ export function publicJulieReply(input, paused=false) {
   if (/^(julie_renovacao)$|\b(renovar|renovacao|receita anterior|receita controlada|receita azul|receita amarela|receita medica)\b/.test(t))
     return link("Você pode solicitar renovação de receita pelo site, anexando a receita anterior quando necessário. A renovação depende da avaliação médica. 💚","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
   if (/^(julie_especialistas)$|\b(especialista|psiquiatra|cardiologista|dermatologista|especialidades|agendamento|agendar|rqe)\b/.test(t))
-    return link("Vou consultar nosso catálogo de profissionais e os horários disponíveis. 💚","specialists","Ver especialistas",JULIE_PUBLIC_LINKS.specialists);
+    return buttons("Vou consultar os profissionais e horários disponíveis. 💚","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
   if (/\b(avaliar|avaliacao do aplicativo|avaliar app|deixar avaliacao)\b/.test(t))
     return link("Obrigada por compartilhar sua experiência! Sua avaliação ajuda a melhorar nosso aplicativo. 💚","review","Avaliar aplicativo",JULIE_PUBLIC_LINKS.review);
   if (/^(julie_app)$|\b(iphone|ios|android|baixar|instalar|aplicativo|app|play store|app store)\b/.test(t))
@@ -114,7 +112,7 @@ export function createJuliePublicReception(pool, {lookupSpecialists} = {}) {
     const genericQuestion = explicit === "all" && said !== "julie_especialistas" && !/\b(especialistas?|especialidades|agendar|agendamento)\b/.test(said);
     const specialty = (genericQuestion && followup ? row.last_specialty : explicit) || (followup ? row.last_specialty : null);
     if (lookupSpecialists && specialty && ["specialists","menu","consultation"].includes(response.kind)) {
-      try { response = specialistReply(await lookupSpecialists(specialty), specialty); } catch { response = link("Não consegui consultar a agenda agora. Você pode conferir os especialistas diretamente no site.","specialists_unavailable","Ver especialistas",JULIE_PUBLIC_LINKS.specialists); }
+      try { response = specialistReply(await lookupSpecialists(specialty), specialty); } catch { response = buttons("Não consegui consultar a agenda agora. Você pode tentar novamente ou falar com a equipe.","specialists_unavailable",[["julie_especialistas","Tentar novamente"],["julie_humano","Falar com equipe"]]); }
     }
     // Hard quota per number. It also avoids loops with accidental inbound echoes.
     const previousWindow = new Date(row.window_started_at).getTime();

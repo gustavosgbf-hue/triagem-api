@@ -12,6 +12,7 @@ test("public marketing templates require branded static URL buttons",()=>{
     [{type:"BUTTONS",buttons:[{type:"URL",url:"https://triagem-api.onrender.com/avaliar"}]}],
     [{type:"BUTTONS",buttons:[{type:"URL",url:"https://consultaja24h.com.br.evil.com/baixar"}]}],
     [{type:"BUTTONS",buttons:[{type:"QUICK_REPLY",text:"Sair"}]}],
+    [{type:"BUTTONS",buttons:[{type:"URL",url:"https://consultaja24h.com.br/especialistas/"}]}],
     [],null
   ]) assert.equal(hasJulieBrandedTemplateLinks(components),false);
 });

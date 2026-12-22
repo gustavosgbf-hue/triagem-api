@@ -22,7 +22,8 @@ export function hasJulieBrandedTemplateLinks(components) {
     try {
       const u = new URL(button.url);
       return u.protocol === "https:" && !u.username && !u.password &&
-        ["consultaja24h.com.br", "www.consultaja24h.com.br"].includes(u.hostname);
+        ["consultaja24h.com.br", "www.consultaja24h.com.br"].includes(u.hostname) &&
+        !/^\/especialistas(?:\/|$)/i.test(u.pathname);
     } catch { return false; }
   });
 }

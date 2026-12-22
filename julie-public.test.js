@@ -50,7 +50,8 @@ test("specialties recognize abbreviations and avoid imaginary appointments",()=>
  const none=specialistReply([],"cardiologia");
  assert.match(none.reply,/Não encontrei/);
  assert.doesNotMatch(none.reply,/disponível agora/i);
- assert.equal(none.interactive.action.parameters.url,"https://consultaja24h.com.br/especialistas/");
+ assert.equal(none.interactive.type,"button");
+ assert.doesNotMatch(JSON.stringify(none),/https?:/);
  const fixture=[{nome_exibicao:"Dra. Teste",especialidade:"psiquiatria",crm:"1234",uf:"SP",rqe:"2345",valor_consulta:250,disponibilidade:[new Date(Date.now()+86400000).toISOString()]}];
  const x=specialistReply(fixture,"psiquiatria");
  assert.match(x.reply,/Dra. Teste/);
