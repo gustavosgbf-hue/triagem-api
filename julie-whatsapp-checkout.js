@@ -178,10 +178,17 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
       if(!verifyIdentity)return button("wa_verify_unavailable","A verificação está indisponível neste momento. Nenhum Pix será gerado. Você pode iniciar sua consulta pelo site.",back);
       const channel=["julie_wa_otp_whatsapp","whatsapp"].includes(t)?"whatsapp":["julie_wa_otp_email","email","e-mail"].includes(t)?"email":null;
       if(!channel)return button("wa_verify","Escolha como receber o código de verificação.",[["julie_wa_otp_whatsapp","WhatsApp"],["julie_wa_otp_email","E-mail"],["julie_wa_cancel","Cancelar"]]);
-      const result=await verifyIdentity({action:"send",phone,recipient:row.recipient,cpf:row.patient_cpf,channel});
+      let delivered=channel;
+      let result=await verifyIdentity({action:"send",phone,recipient:row.recipient,cpf:row.patient_cpf,channel});
+      // If WhatsApp is unavailable, fall back only to the email already on file.
+      if(!result?.ok && channel==="whatsapp"){
+        const fallback=await verifyIdentity({action:"send",phone,recipient:row.recipient,cpf:row.patient_cpf,channel:"email"});
+        if(fallback?.ok){result=fallback;delivered="email";}
+      }
       if(!result?.ok)return button("wa_verify_error",result?.message||"Não foi possível enviar o código. Confira seus dados ou escolha outro canal.",[["julie_wa_otp_whatsapp","WhatsApp"],["julie_wa_otp_email","E-mail"],["julie_wa_cancel","Cancelar"]]);
       await update(phone,"verify_code");
-      return button("wa_verify_code","Enviei um código de 6 dígitos para "+(channel==="email"?"o e-mail cadastrado":"este WhatsApp")+". Digite o código recebido (válido por 5 minutos).", [["julie_wa_otp_email","Usar e-mail"],["julie_wa_cancel","Cancelar"]]);
+      const deliveryText=delivered==="email"?(channel==="whatsapp"?"O WhatsApp não ficou disponível, então enviei o código para seu e-mail cadastrado.":"Enviei o código para seu e-mail cadastrado."):"Enviei o código para este WhatsApp.";
+      return button("wa_verify_code",deliveryText+" Digite os 6 dígitos (válidos por 5 minutos).", [["julie_wa_otp_email","Usar e-mail"],["julie_wa_cancel","Cancelar"]]);
     }
     if(row.stage==="verify_code") {
       if(["julie_wa_otp_email","email","e-mail"].includes(t)){await update(phone,"verify");return handle(phone,recipient,"julie_wa_otp_email",messageId);}

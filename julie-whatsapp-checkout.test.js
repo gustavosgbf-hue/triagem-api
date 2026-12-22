@@ -161,6 +161,28 @@ test("no payment without clinic eligibility guard",async()=>{
  assert.equal(data.orders.length,0);
 });
 
+test("WhatsApp OTP failure falls back automatically to the registered-email channel before any charge",async()=>{
+ const {pool,data}=fakePool();
+ const calls=[];
+ const checkout=createJulieWhatsappCheckout(pool,{
+  enabled:true,canStart:()=>true,
+  verifyIdentity:async ({action,channel})=>{
+   calls.push(action+":"+channel);
+   return {ok:action==="check"||channel==="email"};
+  },
+  createOrder:async()=>{throw Error("billing_must_not_start_before_verification");}
+ });
+ const phone="5598991234567";
+ await checkout.handle(phone,phone,"julie_whatsapp","m1");
+ await checkout.handle(phone,phone,"Maria da Silva","m2");
+ await checkout.handle(phone,phone,"52998224725","m3");
+ const result=await checkout.handle(phone,phone,"julie_wa_otp_whatsapp","m4");
+ assert.equal(result.kind,"wa_verify_code");
+ assert.match(result.reply,/e-mail cadastrado/);
+ assert.deepEqual(calls,["send:whatsapp","send:email"]);
+ assert.equal(data.fila,null);
+ assert.equal((await checkout.handle(phone,phone,"123456","m5")).kind,"wa_complaint");
+});
 test("pilot whitelist prevents starting even when feature is globally enabled",async()=>{
  const checkout=createJulieWhatsappCheckout({query(){throw Error("no DB on unapproved sender");}},{enabled:true,canStart:()=>false,createOrder:async()=>{throw Error("no billing");}});
  assert.equal(await checkout.handle("559811111111","559811111111","julie_whatsapp","msg-pilot"),null);
