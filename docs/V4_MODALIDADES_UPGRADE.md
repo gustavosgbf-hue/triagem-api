@@ -1,0 +1,9 @@
+# V4 — decisão comercial e critérios de aceite (23/12/2026)
+
+Chat e Videochamada + chat são escolhas independentes antes do pagamento. Defaults administrativos: R$119,90 e R$199,90, repasse 70%; valores e percentuais configuráveis por profissional/modalidade, nunca constantes da lógica de cobrança. Vídeo inclui chat e documentos durante o mesmo atendimento.
+
+Ajustes do médico: opção de aceitar solicitações de migração durante atendimento. Paciente solicita, médico aceita, servidor calcula diferença entre preço de vídeo contratado e total confirmado (R$80,00 no exemplo). Somente confirmação verificada do pagamento complementar libera vídeo. Mesmo ID, prontuário, chat e documentos. Falha ou expiração mantém chat. Idempotência de solicitação, cobrança, webhook e repasse; impedir upgrades concorrentes e duplicados. Preservar preço/percentual contratado e registrar alterações financeiras em trilha auditável. Não criar segundo atendimento ou segundo repasse. Relatório distingue Chat, Vídeo direto, Chat → vídeo. Repasse consolidado sobre total efetivamente pago: exemplos R$83,93 e R$139,93 a 70%; reconciliar estornos e taxas separadamente.
+
+Painel/login únicos preservados. Homologar chat primeiro. Vídeo direto e upgrade bloqueados no servidor para pacientes reais até aprovação explícita após testes completos; ocultar/desabilitar no cliente não basta. Review/sandbox isolado, sem cobrança real. Reutilizar pagamentos, agenda, chat e integração Julie existentes. Não alterar produção nesta etapa.
+
+Aceite: seleção e preço configurável; médico sem opt-in não recebe upgrade; aceite não libera vídeo antes do pagamento; webhook duplicado não duplica cobrança/repasse; valor incorreto ou pagamento de outro atendimento rejeitado; falha mantém chat; concorrência e estorno reconciliados; relatório conta um atendimento; testes de chat/documentos/prontuário e vídeo em iOS, Android e web; permissões e bloqueios server-side.
