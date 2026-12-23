@@ -9242,7 +9242,7 @@ const v4ConsultarAgendamento = async(id) => {
     WHERE ae.id=$1 LIMIT 1`,[id]);return rows[0]||null;
 };
 function v4ValidarUpgrade(ag){
-  if(!ag || !ag.v4_preco_config || ag.pagamento_status!=='confirmado' || ag.modalidade!=='chat' || ['cancelado','cancelada','encerrada'].includes(ag.status))return {ok:false,error:'Chat não está disponível para migração'};
+  if(!ag || !ag.v4_preco_config || ag.pagamento_status!=='confirmado' || ag.modalidade!=='chat' || ag.status!=='em_andamento')return {ok:false,error:'Chat não está disponível para migração'};
   if(ag.v4_upgrade_pago_centavos>0||ag.v4_upgrade_status==='pago')return {ok:false,error:'Consulta já migrada'};
   const cfg=v4ConfigSnapshot(ag);
   const diff=calcularUpgrade({config:cfg,valorPagoCentavos:v4TotalPago(ag)});
@@ -9256,6 +9256,7 @@ app.post('/api/especialista/v4/consulta/:id/upgrade/solicitar',authPaciente,asyn
     const ag=await v4ConsultarAgendamento(id);
     if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
     const v=v4ValidarUpgrade(ag);if(!v.ok)return res.status(409).json({ok:false,error:v.error});
+    if(ag.config_medico?.aceitaUpgrade!==true)return res.status(403).json({ok:false,error:'Médico não aceita migrações'});
     if(ag.v4_upgrade_status==='solicitado'||ag.v4_upgrade_status==='aceito')return res.json({ok:true,status:ag.v4_upgrade_status,diferenca_centavos:v.diff});
     const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status='solicitado',v4_upgrade_solicitado_em=NOW(),v4_upgrade_centavos=$2 WHERE id=$1 AND pagamento_status='confirmado' AND modalidade='chat' AND COALESCE(v4_upgrade_pago_centavos,0)=0 AND (v4_upgrade_status IS NULL OR v4_upgrade_status='recusado')`,[id,v.diff]);
     if(!rowCount)return res.status(409).json({ok:false,error:'Solicitação em processamento'});
@@ -9560,7 +9561,7 @@ app.get('/api/consulta/:agendamentoId', authPaciente, async (req, res) => {
     // Busca na tabela de especialistas
     const agRes = await pool.query(
       `SELECT id, especialista_nome AS profissional_nome, especialidade AS tipo_consulta, 
-              horario_agendado, CASE WHEN modalidade='video' AND $3::boolean AND pagamento_status='confirmado' THEN link_sessao ELSE NULL END AS link_sessao, valor_cobrado, pagamento_status, status
+              horario_agendado, CASE WHEN modalidade='video' AND $3::boolean AND pagamento_status='confirmado' THEN link_sessao ELSE NULL END AS link_sessao, valor_cobrado, pagamento_status, status, modalidade
          FROM agendamentos_especialistas 
         WHERE id = $1 AND paciente_id = $2 AND pagamento_status = 'confirmado'`,
       [agId, req.pacienteId, v4VideoLiberado()]
