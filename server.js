@@ -10,6 +10,7 @@ import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { installSmartRenewal } from "./julie-smart-renewal.js";
+import { createQuizPilot } from "./julie-quiz-pilot.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
@@ -14518,6 +14519,7 @@ async function juliePromoverAtendimento(at, orderId) {
 // A separate sender ID leaves the pre-existing WhatsApp integrations untouched.
 const julieTestSeen = new Map();
 const julieTestStates = new Map();
+const julieQuizPilot = createQuizPilot();
 
 function julieTestNormalizePhone(value) {
   const digits = String(value || "").replace(/\D/g, "");
@@ -15220,7 +15222,10 @@ app.post("/webhook", async (req, res) => {
            // The owner's full test/admin simulator remains isolated from public traffic.
           // Public routing stays within reception and a separately allowlisted payment pilot; never call the owner simulator.
           let state;
-          if (isTestSender) {
+          const pilotReply = isTestSender ? julieQuizPilot(from,input,{allowed,enabled:process.env.JULIE_QUIZ_PILOT_ENABLED === "true"}) : null;
+          if (pilotReply) {
+            state = pilotReply;
+          } else if (isTestSender) {
             const session = julieDemoSession(from);
             let identity;
             try {
