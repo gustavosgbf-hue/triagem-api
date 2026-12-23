@@ -10,6 +10,7 @@ import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
+import { parsePilotFlowResponse } from "./julie-native-flow.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
@@ -15089,12 +15090,19 @@ app.post("/webhook", async (req, res) => {
         const value = change.value;
         if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
         for (const message of value.messages || []) {
-          const input = julieMessageText(message);
-          if (!message.id || typeof input !== "string") continue;
+          let input = julieMessageText(message);
+          const isFlowSubmission = message.type === "interactive" && message.interactive?.type === "nfm_reply";
+          if (!message.id || (typeof input !== "string" && !isFlowSubmission)) continue;
           const from = julieTestNormalizePhone(message.from);
           if (!from) continue;
           const isTestSender = process.env.JULIE_TEST_MODE === "true" && from === allowed && process.env.JULIE_TEST_USE_PUBLIC !== "true";
           if (!isTestSender && !publicOn) continue;
+          // Clinical answers are accepted only from the owner's signed, active Flow pilot.
+          // Never copy Flow results into general reception or logs.
+          if (isFlowSubmission && !isTestSender) continue;
+          const flowResponse = isFlowSubmission ? parsePilotFlowResponse(message) : null;
+          if (isFlowSubmission && !flowResponse) continue;
+          if (isFlowSubmission) input = '__julie_flow_reply__';
           const consentCommand = isJulieOptOut(input) || isJulieOptIn(input);
           if (isTestSender && consentCommand &&
               !(input.trim().toLowerCase() === "sair" && String(julieTestStates.get(from) || "").startsWith("owner_"))) continue;
@@ -15115,7 +15123,8 @@ app.post("/webhook", async (req, res) => {
            // The owner's full test/admin simulator remains isolated from public traffic.
           // Public routing stays within reception and a separately allowlisted payment pilot; never call the owner simulator.
           let state;
-          const pilotReply = isTestSender ? julieQuizPilot(from,input,{allowed,enabled:true}) : null;
+          const pilotReply = isTestSender ? julieQuizPilot(from,input,{allowed,enabled:true,
+            flowId:process.env.JULIE_PILOT_FLOW_ID || '',renewFlowId:process.env.JULIE_RENEW_FLOW_ID || '',flowMode:process.env.JULIE_PILOT_FLOW_MODE || 'draft',flowResponse}) : null;
           if (pilotReply) {
             state = pilotReply;
           } else if (isTestSender) {

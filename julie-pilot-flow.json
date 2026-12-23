@@ -1,0 +1,157 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "CONSULTA_UM",
+      "title": "Consulta 1/3",
+      "sensitive": [
+        "queixa"
+      ],
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextCaption",
+            "text": "SIMULAÇÃO: use apenas informações fictícias."
+          },
+          {
+            "type": "TextArea",
+            "name": "queixa",
+            "label": "O que você está sentindo?",
+            "required": true
+          },
+          {
+            "type": "Footer",
+            "label": "Continuar",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "CONSULTA_DOIS"
+              },
+              "payload": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "CONSULTA_DOIS",
+      "title": "Consulta 2/3",
+      "sensitive": [
+        "duracao"
+      ],
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextCaption",
+            "text": "SIMULAÇÃO: use apenas informações fictícias."
+          },
+          {
+            "type": "RadioButtonsGroup",
+            "name": "duracao",
+            "label": "Há quanto tempo?",
+            "required": true,
+            "data-source": [
+              {
+                "id": "hoje",
+                "title": "Começou hoje"
+              },
+              {
+                "id": "1d",
+                "title": "1 dia"
+              },
+              {
+                "id": "2d",
+                "title": "2 dias"
+              },
+              {
+                "id": "3d",
+                "title": "3 dias"
+              },
+              {
+                "id": "4a7d",
+                "title": "4 a 7 dias"
+              },
+              {
+                "id": "mais7d",
+                "title": "Mais de 7 dias"
+              }
+            ]
+          },
+          {
+            "type": "Footer",
+            "label": "Continuar",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "CONSULTA_TRES"
+              },
+              "payload": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "CONSULTA_TRES",
+      "title": "Consulta 3/3",
+      "terminal": true,
+      "sensitive": [
+        "alergia",
+        "informacoes"
+      ],
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextCaption",
+            "text": "SIMULAÇÃO: use apenas informações fictícias."
+          },
+          {
+            "type": "RadioButtonsGroup",
+            "name": "alergia",
+            "label": "Possui alergia a medicamentos?",
+            "required": true,
+            "data-source": [
+              {
+                "id": "nao",
+                "title": "Não"
+              },
+              {
+                "id": "sim",
+                "title": "Sim"
+              },
+              {
+                "id": "nao_sei",
+                "title": "Não sei"
+              }
+            ]
+          },
+          {
+            "type": "TextArea",
+            "name": "informacoes",
+            "label": "Alergias e medicamentos em uso (opcional)",
+            "required": false
+          },
+          {
+            "type": "Footer",
+            "label": "Enviar teste",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "tipo": "consulta",
+                "queixa": "${screen.CONSULTA_UM.form.queixa}",
+                "duracao": "${screen.CONSULTA_DOIS.form.duracao}",
+                "alergia": "${form.alergia}",
+                "informacoes": "${form.informacoes}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
