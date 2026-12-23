@@ -12,24 +12,25 @@ const screen=(id,title,content,next,payload,sensitive=[])=>({
  ]}
 });
 const consult=[
- screen('CONSULTA_1','Consulta 1/3',[area('queixa','O que você está sentindo?')],'CONSULTA_2',null,['queixa']),
- screen('CONSULTA_2','Consulta 2/3',[choose('duracao','Há quanto tempo?',[
+ screen('CONSULTA_UM','Consulta 1/3',[area('queixa','O que você está sentindo?')],'CONSULTA_DOIS',null,['queixa']),
+ screen('CONSULTA_DOIS','Consulta 2/3',[choose('duracao','Há quanto tempo?',[
   ['hoje','Começou hoje'],['1d','1 dia'],['2d','2 dias'],['3d','3 dias'],['4a7d','4 a 7 dias'],['mais7d','Mais de 7 dias']
- ])],'CONSULTA_3',null,['duracao']),
- screen('CONSULTA_3','Consulta 3/3',[
+ ])],'CONSULTA_TRES',null,['duracao']),
+ screen('CONSULTA_TRES','Consulta 3/3',[
   choose('alergia','Possui alergia a medicamentos?', [['nao','Não'],['sim','Sim'],['nao_sei','Não sei']]),
   area('informacoes','Alergias e medicamentos em uso (opcional)',false)
- ],null,{tipo:'consulta',queixa:'${screen.CONSULTA_1.form.queixa}',duracao:'${screen.CONSULTA_2.form.duracao}',alergia:'${form.alergia}',informacoes:'${form.informacoes}'},['alergia','informacoes'])
+ ],null,{tipo:'consulta',queixa:'${screen.CONSULTA_UM.form.queixa}',duracao:'${screen.CONSULTA_DOIS.form.duracao}',alergia:'${form.alergia}',informacoes:'${form.informacoes}'},['alergia','informacoes'])
 ];
 const renew=[
- screen('RENOVACAO_1','Renovação 1/3',[area('medicamento','Medicamento fictício e dose')],'RENOVACAO_2',null,['medicamento']),
- screen('RENOVACAO_2','Renovação 2/3',[choose('mudanca','Houve mudança de dose?', [['nao','Não'],['sim','Sim'],['nao_sei','Não sei']])],'RENOVACAO_3',null,['mudanca']),
- screen('RENOVACAO_3','Renovação 3/3',[
+ screen('RENOVACAO_UM','Renovação 1/3',[area('medicamento','Medicamento fictício e dose')],'RENOVACAO_DOIS',null,['medicamento']),
+ screen('RENOVACAO_DOIS','Renovação 2/3',[choose('mudanca','Houve mudança de dose?', [['nao','Não'],['sim','Sim'],['nao_sei','Não sei']])],'RENOVACAO_TRES',null,['mudanca']),
+ screen('RENOVACAO_TRES','Renovação 3/3',[
   choose('efeitos','Teve efeitos adversos?', [['nao','Não'],['sim','Sim'],['nao_sei','Não sei']]),
   area('observacoes','Observações (opcional)',false)
- ],null,{tipo:'renovacao',medicamento:'${screen.RENOVACAO_1.form.medicamento}',mudanca:'${screen.RENOVACAO_2.form.mudanca}',efeitos:'${form.efeitos}',observacoes:'${form.observacoes}'},['efeitos','observacoes'])
+ ],null,{tipo:'renovacao',medicamento:'${screen.RENOVACAO_UM.form.medicamento}',mudanca:'${screen.RENOVACAO_DOIS.form.mudanca}',efeitos:'${form.efeitos}',observacoes:'${form.observacoes}'},['efeitos','observacoes'])
 ];
-export const JULIE_PILOT_FLOW_JSON=Object.freeze({version:'7.3',screens:[...consult,...renew]});
+export const JULIE_PILOT_FLOW_JSON=Object.freeze({version:'7.3',screens:consult});
+export const JULIE_RENEW_FLOW_JSON=Object.freeze({version:"7.3",screens:renew});
 export function createPilotFlowMessage(kind,flowId,token,mode='draft'){
  if(!/^[0-9]{8,30}$/.test(String(flowId))||!/^[a-f0-9]{32}$/.test(token))return null;
  const renewal=kind==='renovacao';
@@ -39,7 +40,7 @@ export function createPilotFlowMessage(kind,flowId,token,mode='draft'){
   action:{name:'flow',parameters:{
    flow_message_version:'3',flow_id:String(flowId),flow_token:token,flow_cta:'Abrir formulário',
    mode:mode==='published'?'published':'draft',flow_action:'navigate',
-   flow_action_payload:{screen:renewal?'RENOVACAO_1':'CONSULTA_1'}
+   flow_action_payload:{screen:renewal?'RENOVACAO_UM':'CONSULTA_UM'}
   }}
  };
 }

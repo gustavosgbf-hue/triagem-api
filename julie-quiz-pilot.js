@@ -18,7 +18,7 @@ function startQuiz(s,flowId,flowMode){
 }
 export function createQuizPilot(){
  const sessions=new Map();
- return (phone,input,{allowed,enabled=false,flowId='',flowMode='draft',flowResponse=null}={})=>{
+ return (phone,input,{allowed,enabled=false,flowId='',renewFlowId='',flowMode='draft',flowResponse=null}={})=>{
   if(!enabled||!allowed||phone!==allowed)return null;
   const text=clean(input),t=normalize(text);
   if(t==='teste julie'||t==='julie_pilot_menu'){sessions.set(phone,{stage:'choose'});return menu();}
@@ -26,7 +26,7 @@ export function createQuizPilot(){
   if(t==='julie_pilot_cancel'||t==='cancelar teste'){sessions.delete(phone);return {reply:'Simulação encerrada. Nenhum pedido ou cobrança foi criado.'};}
   if(s.stage==='choose'){
    if(['consulta','julie_pilot_consult'].includes(t)){s.kind='consulta';return startQuiz(s,flowId,flowMode);}
-   if(['renovacao','julie_pilot_renew'].includes(t)){s.kind='renovacao';return startQuiz(s,flowId,flowMode);}
+   if(['renovacao','julie_pilot_renew'].includes(t)){s.kind='renovacao';return startQuiz(s,renewFlowId,flowMode);}
    return menu();
   }
   if(s.stage==='flow'){

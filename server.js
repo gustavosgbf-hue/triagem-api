@@ -15124,7 +15124,7 @@ app.post("/webhook", async (req, res) => {
           // Public routing stays within reception and a separately allowlisted payment pilot; never call the owner simulator.
           let state;
           const pilotReply = isTestSender ? julieQuizPilot(from,input,{allowed,enabled:true,
-            flowId:process.env.JULIE_PILOT_FLOW_ID || '',flowMode:process.env.JULIE_PILOT_FLOW_MODE || 'draft',flowResponse}) : null;
+            flowId:process.env.JULIE_PILOT_FLOW_ID || '',renewFlowId:process.env.JULIE_RENEW_FLOW_ID || '',flowMode:process.env.JULIE_PILOT_FLOW_MODE || 'draft',flowResponse}) : null;
           if (pilotReply) {
             state = pilotReply;
           } else if (isTestSender) {
