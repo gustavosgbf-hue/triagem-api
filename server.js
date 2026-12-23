@@ -88,6 +88,7 @@ import {
   orderIdPagBankValido,
   pagbankOrderPago,
   resumirPedidoPagBank,
+  valorPedidoPagBankCentavos,
   tokenNotificacaoEfiValido,
 } from "./pagbank-verificacao.js";
 const { Pool } = pg;
@@ -9309,10 +9310,14 @@ async function v4ConfirmarUpgradePagBank(orderId){
   const pedido=await consultarPedidoPagBank(orderId);
   if(!pedido?.pago||pedido.id!==orderId||!/^CJ-V4-UP-\d+-[a-f0-9]{16}$/.test(pedido.referenceId))return null;
   const id=Number(pedido.referenceId.split('-')[3]);
+  // PIX orders may be PAID through QR payments with no `charges`; verify
+  // the monetary total from the original order returned by the gateway.
+  const bruto=await consultarPedidoPagBankBruto(orderId);
+  if(!bruto || String(bruto.id)!==orderId || String(bruto.reference_id)!==pedido.referenceId || !pagbankOrderPago(bruto))return null;
   const ag=await v4ConsultarAgendamento(id);
   if(!ag||ag.v4_upgrade_order_id!==orderId||ag.v4_upgrade_status!=='aceito'||ag.modalidade!=='chat'||ag.pagamento_status!=='confirmado')return null;
   const v=v4ValidarUpgrade(ag);
-  if(!v.ok||!Number.isSafeInteger(pedido.valorPagoCentavos)||pedido.valorPagoCentavos!==v.diff)return null;
+  if(!v.ok || valorPedidoPagBankCentavos(bruto)!==v.diff)return null;
   const total=v4TotalPago(ag)+v.diff;
   const repasse=calcularRepasse({totalPagoCentavos:total,repassePercentual:v.cfg.repassePercentual});
   const {rows}=await pool.query(`UPDATE agendamentos_especialistas SET modalidade='video',v4_upgrade_status='pago',v4_upgrade_pago_centavos=$2,v4_total_pago_centavos=$3,v4_repasse_centavos=$4,valor_repasse=$4::numeric/100 WHERE id=$1 AND v4_upgrade_order_id=$5 AND v4_upgrade_status='aceito' AND modalidade='chat' AND pagamento_status='confirmado' AND COALESCE(v4_upgrade_pago_centavos,0)=0 RETURNING id,modalidade,v4_total_pago_centavos,v4_repasse_centavos`,[id,v.diff,total,repasse,orderId]);
@@ -9323,6 +9328,16 @@ app.post('/api/especialista/v4/upgrade/pagbank/webhook',async(req,res)=>{
   const orderId=String(req.body?.data?.id||req.body?.id||'');
   if(!orderIdPagBankValido(orderId))return;
   try{await v4ConfirmarUpgradePagBank(orderId);}catch(e){console.warn('[V4-UPGRADE-WH] Falha na reconciliação:',e.message);}
+});
+app.get('/api/especialista/v4/consulta/:id/upgrade/medico',authEspecialista,async(req,res)=>{
+  const id=parseIdAgendamento(req.params.id);
+  if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
+  try{
+    const ag=await v4ConsultarAgendamento(id);
+    if(!ag||Number(ag.especialista_id)!==Number(req.especialistaId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    res.set('Cache-Control','no-store');
+    return res.json({ok:true,status:ag.v4_upgrade_status||'nenhum',diferenca_centavos:ag.v4_upgrade_centavos||0,video_liberado:v4VideoLiberado()&&ag.modalidade==='video'&&ag.pagamento_status==='confirmado',modalidade:ag.modalidade});
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível consultar a migração'});}
 });
 app.get('/api/especialista/v4/consulta/:id/upgrade/status',authPaciente,async(req,res)=>{
   const id=parseIdAgendamento(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
