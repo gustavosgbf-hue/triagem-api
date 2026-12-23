@@ -15175,6 +15175,20 @@ app.post("/webhook", async (req, res) => {
           const data = await response.json().catch(() => ({}));
           console.log(isTestSender ? "[JULIE_TEST] Send result" : "[JULIE_PUBLIC] Send result",
             { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
+          // Meta may deny draft Flows (e.g. integrity error 139000).
+          // Never leave the owner's synthetic pilot unanswered: use text instead.
+          // No public/patient fallback, real billing, or clinical changes.
+          if (isTestSender && state.interactive?.type === "flow" && (!response.ok || !data.messages?.[0]?.id)) {
+            const fallback = julieQuizPilot(from, 'julie_pilot_flow_unavailable', {allowed, enabled:true});
+            if (fallback?.reply) {
+              try {
+                await julieSendOfficial(message.from, {type:"text",text:{body:fallback.reply}});
+                console.info('[JULIE_TEST] Draft Flow refused; synthetic text fallback delivered', {flowCode:data.error?.code ?? null});
+              } catch (fallbackError) {
+                console.warn('[JULIE_TEST] Text fallback send failed', {name:fallbackError?.name || 'Error'});
+              }
+            }
+          }
           } finally { release(); if (julieTestLocks.get(from) === lock) julieTestLocks.delete(from); }
         }
       }

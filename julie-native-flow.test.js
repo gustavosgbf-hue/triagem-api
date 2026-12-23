@@ -45,3 +45,15 @@ test('parse Flow response only from an interactive nfm_reply with valid fields',
  assert.equal(parsePilotFlowResponse({type:'text',text:{body:JSON.stringify(result)}}),null);
  assert.equal(createPilotFlowMessage('consulta','invalid',flow_token),null);
 });
+
+test('blocked Meta Flow returns to synthetic quiz, never charging or opening a clinical queue',()=>{
+ const h=createQuizPilot();h(owner,'teste julie',options);
+ const initial=h(owner,'consulta',options);
+ assert.equal(initial.interactive.type,'flow');
+ const fallback=h(owner,'julie_pilot_flow_unavailable',{allowed:owner,enabled:true});
+ assert.match(fallback.reply,/temporariamente indisponível/);
+ assert.match(fallback.reply,/fictícios/);
+ assert.equal(fallback.interactive,undefined);
+ assert.match(h(owner,'Sintomas totalmente fictícios há dois dias',{allowed:owner,enabled:true}).reply,/49,90/);
+ assert.match(h(owner,'julie_pilot_pix',{allowed:owner,enabled:true}).reply,/sem criar código pagável/);
+});
