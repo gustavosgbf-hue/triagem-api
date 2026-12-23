@@ -15,6 +15,7 @@ test('default-off, email-only and no Julie sender reuse',()=>{
   assert.equal(configMedicoWhatsapp({...active, MEDICO_NOTIFICACOES_ATIVAS:'0'}).alert,false);
   assert.equal(configMedicoWhatsapp({...active, MEDICO_NOTIFICACOES_DESDE:'invalid'}).alert,false);
   assert.equal(configMedicoWhatsapp({...active, JULIE_PHONE_NUMBER_ID:'1234'}).alert,false);
+  assert.equal(configMedicoWhatsapp({...active, MEDICO_WHATSAPP_PHONE_NUMBER_ID:'995813820290180'}).alert,false);
   assert.equal(configMedicoWhatsapp({...active, MEDICO_WHATSAPP_NOTIFICACOES_ATIVO:'0'}).alert,false);
   assert.equal(preferenciasAtivas({...active,MEDICO_WHATSAPP_NOTIFICACOES_ATIVO:'0'}),true);
   assert.equal(configMedicoWhatsapp(active).alert,true);
@@ -129,6 +130,34 @@ test('isolated PostgreSQL: preferences, OTP, sender opt-in, idempotency, priorit
   assert.equal((await api.confirmar(1,{codigo:'123456'})).status,422);
   now+=61000;assert.equal((await api.verificar(1,{consentimento:true})).status,200);
   now+=61000;assert.equal((await api.verificar(1,{consentimento:true})).status,429);
+  // Real outbox: re-establish proof to the changed number and opt in again.
+  now+=3600000;
+  assert.equal((await api.verificar(1,{consentimento:true})).status,200);
+  assert.equal((await api.confirmar(1,{codigo:'123456'})).status,200);
+  await api.patch(1,{email:true,whatsapp:true,whatsapp_consentimento:true});
+  await pool.query("INSERT INTO fila_atendimentos(id) VALUES(114),(115)");
+  let releaseProvider,providerStarted,providerDone=false,emailDone=false,sendCount=0;
+  const start=new Promise(r=>providerStarted=r),gate=new Promise(r=>releaseProvider=r);
+  const worker=criarNotificacoesMedico({pool,secret:'test-only-do-not-use',env,backgroundWhatsapp:true,sleep:async()=>{},log:{warn(){}},
+    fetchImpl:async()=>{sendCount++;providerStarted();await gate;providerDone=true;return {ok:true,json:async()=>({messages:[{id:'stub'}]})};},
+    sendEmail:async()=>{emailDone=true;}
+  });
+  await worker.dispatch(114,[doctors[0]]);
+  await start;
+  assert.equal(emailDone,true);assert.equal(providerDone,false,'patient/dispatcher already returned despite pending provider');
+  releaseProvider();
+  for(let i=0;i<50;i++){
+    const r=await pool.query("SELECT estado FROM medico_notificacao_fila WHERE atendimento_id=114 AND canal='whatsapp'");
+    if(r.rows[0]?.estado==='aceito')break;
+    await new Promise(r=>setTimeout(r,10));
+  }
+  assert.equal((await pool.query("SELECT estado FROM medico_notificacao_fila WHERE atendimento_id=114 AND canal='whatsapp'")).rows[0].estado,'aceito');
+  assert.equal(sendCount,1);
+  // Simulate restart after durable enqueue but before worker took the job.
+  await pool.query("INSERT INTO medico_notificacao_fila(atendimento_id,medico_id,canal,estado) VALUES(115,1,'whatsapp','pendente')");
+  const recovered=criarNotificacoesMedico({pool,secret:'test-only-do-not-use',env,backgroundWhatsapp:true,fetchImpl:async()=>({ok:true,json:async()=>({messages:[{id:'recovered'}]})}),sendEmail:async()=>{},sleep:async()=>{}});
+  await recovered.processarPendentes();
+  assert.equal((await pool.query("SELECT estado FROM medico_notificacao_fila WHERE atendimento_id=115 AND canal='whatsapp'")).rows[0].estado,'aceito');
   // Verify routes use auth middleware, don't allow doctor ID supplied in body.
   const routes=[];
   const app=Object.fromEntries(['get','patch','post'].map(verb=>[verb,(path,...handlers)=>routes.push({verb,path,handlers})]));

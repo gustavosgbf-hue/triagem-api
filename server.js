@@ -3140,7 +3140,7 @@ const autenticarMedico = checkMedico;
 
 // Preferences and phone proof are physician-only; no public/patient OTP reuse.
 const avisosMedicos = criarNotificacoesMedico({
-  pool, secret: JWT_SECRET,
+  pool, secret: JWT_SECRET, backgroundWhatsapp: true,
   sendEmail: async (email, aviso) => {
     const envio = await enviarResendComFallback({
       apiKey: process.env.RESEND_API_KEY, from: RESEND_FILA_FROM,
@@ -3153,7 +3153,12 @@ const avisosMedicos = criarNotificacoesMedico({
   }
 });
 avisosMedicos.montarRotas(app, checkMedico);
-if (preferenciasAtivas()) avisosMedicos.schema().catch(() => console.warn("[MEDICO-NOTIFICACAO] Schema indisponível"));
+if (preferenciasAtivas()) {
+  avisosMedicos.schema().catch(() => console.warn("[MEDICO-NOTIFICACAO] Schema indisponível"));
+  // Persisted WhatsApp work is recovered after a restart; no provider request
+  // holds up checkout/triage or the independently delivered email channel.
+  setInterval(() => avisosMedicos.processarPendentes().catch(() => {}), 15_000).unref?.();
+}
 
 
 // Link de continuidade emitido exclusivamente por médico ativo responsável.

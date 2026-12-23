@@ -28,7 +28,7 @@ export function configMedicoWhatsapp(env = process.env) {
   // Explicit dedicated sender ID; never silently use the Julie/patient-pilot account.
   const token = env.MEDICO_WHATSAPP_TOKEN || env.WHATSAPP_TOKEN;
   const phoneId = String(env.MEDICO_WHATSAPP_PHONE_NUMBER_ID || '');
-  const base = Boolean(preferenciasAtivas(env) && token && /^\d+$/.test(phoneId) && phoneId !== String(env.JULIE_PHONE_NUMBER_ID || ''));
+  const base = Boolean(preferenciasAtivas(env) && token && /^\d+$/.test(phoneId) && phoneId !== String(env.JULIE_PHONE_NUMBER_ID || '') && phoneId !== '995813820290180');
   const valid = value => /^[a-z0-9_]+$/.test(String(value || ''));
   return {
     token, phoneId,
@@ -54,7 +54,7 @@ export function avisoEmail() {
 const CLASSIFICACAO_SQL = "tipo IN ('chat','video') AND COALESCE(categoria_atendimento,'clinico')='clinico' AND especialidade_solicitada IS NULL AND horario_agendado IS NULL AND pagamento_status='confirmado' AND COALESCE(pagamento_metodo,'') NOT IN ('modo_teste','teste','sandbox','beta_test','admin_manual') AND COALESCE(valor_cobrado_centavos,0)>0";
 const ELEGIBILIDADE_SQL = CLASSIFICACAO_SQL + " AND status='aguardando' AND COALESCE(medico_id,0)=0 AND COALESCE(reembolso_status,'') NOT IN ('solicitado','processando','confirmado','reembolsado','concluido','parcial_concluido','manual_pendente') AND (prioridade_medico_id IS NULL OR prioridade_medico_id=$2 OR prioridade_ate <= NOW()) AND COALESCE(TRIM(triagem),'') <> '' AND LOWER(TRIM(triagem)) NOT LIKE '(aguardando pagamento)%' AND LOWER(TRIM(triagem)) NOT LIKE '(pagamento confirmado%' AND LOWER(TRIM(triagem)) NOT LIKE '(triagem em andamento)%' AND LOWER(TRIM(triagem)) NOT LIKE '(aguardando triagem%' AND LOWER(TRIM(triagem)) NOT LIKE '(aguardando resposta)%'";
 
-export function criarNotificacoesMedico({pool, secret, env=process.env, fetchImpl=fetch, sendEmail, log=console, clock=()=>Date.now(), geraCodigo=()=>String(randomInt(1000000)).padStart(6,'0'), sleep=ms=>new Promise(r=>setTimeout(r,ms))}) {
+export function criarNotificacoesMedico({pool, secret, env=process.env, fetchImpl=fetch, sendEmail, log=console, clock=()=>Date.now(), geraCodigo=()=>String(randomInt(1000000)).padStart(6,'0'), sleep=ms=>new Promise(r=>setTimeout(r,ms)), backgroundWhatsapp=false}) {
   let schemaPromise;
   async function schema() {
     if (!schemaPromise) schemaPromise = (async () => {
@@ -166,9 +166,9 @@ export function criarNotificacoesMedico({pool, secret, env=process.env, fetchImp
     if(!rows[0]||rows[0].teste)return 'ignorar';
     return rows[0].clinico===true?'clinico':'legado';
   }
-  async function claim(id,mid,canal) {
+  async function claim(id,mid,canal,estado='tentativa') {
     // Durable at-most-once submission: don't auto-repeat ambiguous provider failures.
-    const r=await pool.query("INSERT INTO medico_notificacao_fila(atendimento_id,medico_id,canal) SELECT id,$2,$3 FROM fila_atendimentos WHERE id=$1 AND pagamento_confirmado_em >= $4::timestamptz AND "+ELEGIBILIDADE_SQL+" ON CONFLICT DO NOTHING RETURNING atendimento_id",[id,mid,canal,env.MEDICO_NOTIFICACOES_DESDE]);
+    const r=await pool.query("INSERT INTO medico_notificacao_fila(atendimento_id,medico_id,canal,estado) SELECT id,$2,$3,$5 FROM fila_atendimentos WHERE id=$1 AND pagamento_confirmado_em >= $4::timestamptz AND "+ELEGIBILIDADE_SQL+" ON CONFLICT DO NOTHING RETURNING atendimento_id",[id,mid,canal,env.MEDICO_NOTIFICACOES_DESDE,estado]);
     return !!r.rowCount;
   }
   async function aindaElegivel(id,mid) {
@@ -177,6 +177,33 @@ export function criarNotificacoesMedico({pool, secret, env=process.env, fetchImp
   }
   async function resultado(id,mid,canal,ok) {
     await pool.query("UPDATE medico_notificacao_fila SET estado=$4,concluido_em=NOW() WHERE atendimento_id=$1 AND medico_id=$2 AND canal=$3",[id,mid,canal,ok?'aceito':'falhou']).catch(()=>{});
+  }
+  let workerRunning=false;
+  async function processarPendentes() {
+    const cfg=configMedicoWhatsapp(env);
+    if(!cfg.alert||workerRunning)return;
+    workerRunning=true;
+    try{
+      await schema();
+      // Never deliver a delayed or orphaned notification after the consultation is stale.
+      await pool.query("UPDATE medico_notificacao_fila SET estado='expirado',concluido_em=NOW() WHERE canal='whatsapp' AND estado='pendente' AND criado_em<NOW()-INTERVAL '5 minutes'");
+      const {rows}=await pool.query("WITH prox AS (SELECT atendimento_id,medico_id,canal FROM medico_notificacao_fila WHERE canal='whatsapp' AND estado='pendente' ORDER BY criado_em FOR UPDATE SKIP LOCKED LIMIT 24) UPDATE medico_notificacao_fila f SET estado='tentativa' FROM prox p WHERE (f.atendimento_id,f.medico_id,f.canal)=(p.atendimento_id,p.medico_id,p.canal) RETURNING f.atendimento_id,f.medico_id");
+      // At most three concurrent provider calls: bounded load, no patient HTTP wait.
+      for(let i=0;i<rows.length;i+=3) {
+        await Promise.allSettled(rows.slice(i,i+3).map(async r=>{
+          const id=r.atendimento_id,mid=r.medico_id;
+          try {
+            const atual=await ler(mid), novoCfg=configMedicoWhatsapp(env);
+            if(!novoCfg.alert||!atual?.status_online||!dados(atual).whatsapp||!(await aindaElegivel(id,mid))){
+              await resultado(id,mid,'whatsapp',false);return;
+            }
+            await enviarWhatsapp(novoCfg,payloadAvisoMedico(telefoneMedicoInternacional(atual.telefone),novoCfg.alertTemplate));
+            await resultado(id,mid,'whatsapp',true);
+          }catch(e){await resultado(id,mid,'whatsapp',false);log.warn?.('[MEDICO-NOTIFICACAO] falha de canal whatsapp');}
+        }));
+      }
+    }catch(e){log.warn?.('[MEDICO-NOTIFICACAO] worker indisponível');}
+    finally{workerRunning=false;}
   }
   async function dispatch(id,medicos) {
     // Never bypass an explicit opt-out, eligibility or uniqueness check on storage failure.
@@ -193,6 +220,7 @@ export function criarNotificacoesMedico({pool, secret, env=process.env, fetchImp
         } else {
           if(!cfg.alert||!atual||!atual.status_online||!dados(atual).whatsapp)return;
         }
+        if(canal==='whatsapp'&&backgroundWhatsapp){await claim(id,m.id,canal,'pendente');return;}
         if(!(await claim(id,m.id,canal)))return;
         // Verify current recipient settings again following durable claim, to honor changed consent.
         const depois=Number(m.id)===0?null:await ler(m.id);
@@ -210,7 +238,8 @@ export function criarNotificacoesMedico({pool, secret, env=process.env, fetchImp
     const emails=(async()=>{for(const m of uniq){await enviarUm(m,'email');await sleep(600);}})();
     const whats=cfg.alert?(async()=>{for(const m of uniq){await enviarUm(m,'whatsapp');}})():Promise.resolve();
     await Promise.allSettled([emails,whats]);
+    if(backgroundWhatsapp&&cfg.alert)void processarPendentes().catch(()=>{});
   }
-  return {schema,montarRotas,get,patch,verificar,confirmar,classificar,dispatch};
+  return {schema,montarRotas,get,patch,verificar,confirmar,classificar,dispatch,processarPendentes};
 }
 
