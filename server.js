@@ -1,4 +1,5 @@
 import fs from "fs";
+import { permissoesPainelV4 } from "./painel-unificado-acesso.js";
 import https from "https";
 import os from "os";
 import path from "path";
@@ -75,6 +76,8 @@ import {
   criarRevogadorSessoes,
   criarLimitadorJanela as criarLimitadorJanelaVinculo,
   tokenSessaoRevogado,
+  gerarTokenReset, hashTokenReset, htmlEmailReset, normalizarEmail as normalizarEmailReset,
+  RESET_EXPIRA_MIN, RESET_COOLDOWN_SEG, MSG_GENERICA_ESQUECI,
 } from "./especialista-senha-reset.js";
 import {
   avaliarVinculoOrderPagBank,
@@ -8978,6 +8981,66 @@ const authEspecialista = async (req, res, next) => {
   } catch(e) { return res.status(401).json({ ok: false, error: 'Token inválido' }); }
 };
 
+// V4: login único com permissões calculadas no servidor, sem acessar filas pelo token especialista.
+// A identidade unificada é o e-mail validado + credencial da tabela correspondente.
+app.post('/api/medico/painel-unificado/login', rlLogin, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const email = normalizarEmailReset(req.body?.email);
+    const senha = req.body?.senha;
+    if (!email || typeof senha !== 'string' || senha.length<1 || senha.length>128) return res.status(400).json({ ok:false, error:'Informe e-mail e senha.' });
+    const [medR, espR] = await Promise.all([
+      pool.query(`SELECT id,nome,nome_exibicao,email,crm,uf,senha_hash,ativo,status,precisa_trocar_senha,status_online FROM medicos WHERE LOWER(email)=LOWER($1) ORDER BY ativo DESC,id ASC LIMIT 1`,[email]),
+      pool.query(`SELECT id,nome,nome_exibicao,email,crm,uf,especialidade,senha_hash,ativo,precisa_trocar_senha FROM especialistas WHERE LOWER(email)=LOWER($1) ORDER BY ativo DESC,id ASC LIMIT 1`,[email]),
+    ]);
+    const med=medR.rows[0], esp=espR.rows[0];
+    const senhaMed = !!(med?.senha_hash && await bcrypt.compare(senha,med.senha_hash).catch(()=>false));
+    const senhaEsp = !!(esp?.senha_hash && await bcrypt.compare(senha,esp.senha_hash).catch(()=>false));
+    // Não confundir credencial com autorização: a modalidade é validada no backend.
+    if (!senhaMed && !senhaEsp) return res.status(401).json({ok:false,error:'Credenciais inválidas'});
+    const permissoes = permissoesPainelV4({med,esp,senhaMed,senhaEsp,bloqueado:medicoBloqueado});
+    const geral = permissoes.generalista;
+    const especialistaPermitido = permissoes.especialista;
+    if (!geral && !especialistaPermitido) return res.status(403).json({ok:false,error:'Cadastro sem acesso clínico ativo.'});
+    const medToken = geral ? jwt.sign({id:med.id,nome:med.nome,email:med.email,crm:med.crm},JWT_SECRET,{expiresIn:'8h'}) : null;
+    const espToken = especialistaPermitido ? jwt.sign({id:esp.id,tipo:'especialista',email:esp.email},JWT_SECRET,{expiresIn:'8h'}) : null;
+    return res.json({ok:true,modalidades:{generalista:geral,especialista:especialistaPermitido},
+      token:medToken,especialista_token:espToken,
+      medico:geral?{id:med.id,nome:med.nome_exibicao||med.nome,email:med.email,crm:med.crm,status_online:!!med.status_online}:null,
+      especialista:especialistaPermitido?{id:esp.id,nome:esp.nome_exibicao||esp.nome,email:esp.email,crm:esp.crm,uf:esp.uf,especialidade:esp.especialidade}:null,
+      precisa_trocar_senha:!!((geral&&med.precisa_trocar_senha)||(especialistaPermitido&&esp.precisa_trocar_senha))});
+  } catch(e) { console.error('[V4-LOGIN]',e.message); return res.status(500).json({ok:false,error:'Não foi possível acessar o painel.'}); }
+});
+
+// Recuperação da identidade única: escolhe a credencial médica ativa, se houver;
+// senão usa a identidade de especialista. Um único e-mail, sem enumeração de contas.
+const v4ResetLimiter = criarLimitadorJanelaVinculo({max:3,janelaMs:15*60*1000});
+app.post('/api/medico/painel-unificado/recuperar', rlLogin, async (req,res) => {
+  res.set('Cache-Control','no-store');
+  res.json(MSG_GENERICA_ESQUECI);
+  try {
+    const email=normalizarEmailReset(req.body?.email);
+    if(!email || !v4ResetLimiter.permitir(email))return;
+    const medico=await pool.query(`SELECT id,nome,nome_exibicao,email FROM medicos WHERE LOWER(email)=$1 AND ativo=true ORDER BY id ASC LIMIT 1`,[email]);
+    let tabela='medicos',row=medico.rows[0];
+    if(!row || medicoBloqueado(row)){
+      const especialista=await pool.query(`SELECT id,nome,nome_exibicao,email FROM especialistas WHERE LOWER(email)=$1 AND ativo=true ORDER BY id ASC LIMIT 1`,[email]);
+      row=especialista.rows[0];tabela='especialistas';
+    }
+    if(!row || medicoBloqueado(row))return;
+    const token=gerarTokenReset();
+    const tokenHash=hashTokenReset(token);
+    const r=await pool.query(`UPDATE ${tabela} SET senha_reset_hash=$2, senha_reset_expira_em=NOW()+make_interval(mins => $3::int), senha_reset_solicitado_em=NOW(), senha_reset_tentativas=0 WHERE id=$1 AND (senha_reset_solicitado_em IS NULL OR senha_reset_solicitado_em < NOW()-make_interval(secs => $4::int)) RETURNING id`,[row.id,tokenHash,RESET_EXPIRA_MIN,RESET_COOLDOWN_SEG]);
+    if(!r.rowCount)return;
+    const url=(process.env.API_URL || 'https://triagem-api.onrender.com').replace(/\/+$/,'')+
+      (tabela==='medicos'?'/medico/redefinir-senha':'/especialista/redefinir-senha')+'#token='+token;
+    const key=process.env.RESEND_API_KEY;
+    if(!key){console.error('[V4-RESET] RESEND_API_KEY ausente');return;}
+    const resp=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({from:'ConsultaJá24h <contato@consultaja24h.com.br>',to:[row.email],subject:'Redefinir senha do painel médico — ConsultaJá24h',html:htmlEmailReset({nome:row.nome_exibicao||row.nome,link:url,painelNome:'Painel Médico ConsultaJá24h'})})});
+    if(!resp.ok)console.error('[V4-RESET] Falha ao enviar e-mail. HTTP',resp.status);
+  }catch(e){console.error('[V4-RESET] Erro silencioso',e.message);}
+});
+
 // ── ESPECIALISTAS: login ────────────────────────────────────────────────────
 app.post('/api/especialista/login', rlLogin, async (req, res) => {
   try {
@@ -9044,7 +9107,7 @@ registrarRotasRecuperacaoEspecialista(app, {
     if (!r.ok) console.error('[ESP-RECOVERY] Resend recusou o envio. HTTP', r.status);
   },
   apiBaseUrl: (process.env.API_URL || 'https://triagem-api.onrender.com').replace(/\/+$/, ''),
-  painelUrl: process.env.PAINEL_ESPECIALISTA_URL || 'https://painel.consultaja24h.com.br/especialista.html',
+  painelUrl: process.env.PAINEL_MEDICO_URL || 'https://painel.consultaja24h.com.br/',
 });
 
 // ── ADMIN: atualizar especialista ──────────────────────────────────────────
@@ -9109,32 +9172,24 @@ app.get('/api/especialista/me', authEspecialista, async (req, res) => {
 // ── ESPECIALISTA: atualizar perfil ─────────────────────────────────────────
 app.patch('/api/especialista/perfil', authEspecialista, async (req, res) => {
   try {
-    const { nome_exibicao, bio, valor_consulta, crm, rqe, uf } = req.body || {};
-    const updates = [];
-    const params = [];
-    let idx = 1;
-    if (nome_exibicao !== undefined) { updates.push(`nome_exibicao = $${idx++}`); params.push(nome_exibicao.trim()); }
-    if (bio !== undefined) { updates.push(`bio = $${idx++}`); params.push(bio.trim()); }
-    for (const [campo, valor] of Object.entries({ nome_exibicao, bio, crm, rqe, uf })) {
-      if (valor !== undefined && valor !== null && typeof valor !== 'string') {
-        return res.status(400).json({ ok: false, error: `Campo ${campo} inválido` });
-      }
+    const body=req.body || {};
+    const proibidos=['valor_consulta','crm','rqe','uf','ativo','visivel','especialidade','foto_url'];
+    if (proibidos.some(k=>Object.prototype.hasOwnProperty.call(body,k))) {
+      return res.status(403).json({ok:false,error:'Preço, CRM, RQE, especialidade e publicação dependem de aprovação administrativa.'});
     }
-    if (valor_consulta !== undefined) {
-      const valorNum = parseFloat(String(valor_consulta).replace(',', '.'));
-      if (!Number.isFinite(valorNum) || valorNum <= 0 || valorNum > 10000) {
-        return res.status(400).json({ ok: false, error: 'Valor da consulta inválido' });
-      }
-      updates.push(`valor_consulta = $${idx++}`); params.push(valorNum);
-    }
-    if (crm !== undefined) { updates.push(`crm = $${idx++}`); params.push(String(crm || '').trim().toUpperCase()); }
-    if (rqe !== undefined) { updates.push(`rqe = $${idx++}`); params.push(String(rqe || '').trim() || null); }
-    if (uf !== undefined) { updates.push(`uf = $${idx++}`); params.push(String(uf || '').trim().toUpperCase()); }
-    if (!updates.length) return res.status(400).json({ ok: false, error: 'Nenhum campo para atualizar' });
+    const {nome_exibicao,bio}=body;
+    if (nome_exibicao === undefined && bio === undefined) return res.status(400).json({ok:false,error:'Nenhuma informação editável fornecida.'});
+    if ([nome_exibicao,bio].some(x=>x!==undefined && typeof x!=='string')) return res.status(400).json({ok:false,error:'Informação inválida.'});
+    if ((nome_exibicao||'').length>160 || (bio||'').length>4000) return res.status(400).json({ok:false,error:'Texto excede o limite.'});
+    const updates=[],params=[];
+    if(nome_exibicao!==undefined){params.push(nome_exibicao.trim());updates.push('nome_exibicao=$'+params.length);}
+    if(bio!==undefined){params.push(bio.trim());updates.push('bio=$'+params.length);}
+    // Atualizações pessoais retiram o perfil de publicação até revisão administrativa.
+    updates.push('visivel=false');
     params.push(req.especialistaId);
-    const { rows } = await pool.query(`UPDATE especialistas SET ${updates.join(', ')} WHERE id = $${idx} RETURNING id, nome_exibicao, especialidade`, params);
-    return res.json({ ok: true, especialista: rows[0] });
-  } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
+    const {rows}=await pool.query(`UPDATE especialistas SET ${updates.join(',')} WHERE id=$${params.length} RETURNING id,nome_exibicao,especialidade,visivel`,params);
+    return res.json({ok:true,especialista:rows[0],revisao_necessaria:true});
+  } catch(e){return res.status(500).json({ok:false,error:'Erro ao atualizar perfil.'});}
 });
 
 // ── ESPECIALISTA: atualizar disponibilidade ───────────────────────────────
@@ -9167,7 +9222,7 @@ app.post('/api/especialista/foto', authEspecialista, uploadEsp, async (req, res)
       ContentType: req.file.mimetype,
     }));
     const foto_url = `${process.env.R2_PUBLIC_URL}/${key}`;
-    await pool.query(`UPDATE especialistas SET foto_url = $1 WHERE id = $2`, [foto_url, req.especialistaId]);
+    await pool.query(`UPDATE especialistas SET foto_url = $1, visivel = false WHERE id = $2`, [foto_url, req.especialistaId]);
     return res.json({ ok: true, url: foto_url, foto_url });
   } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
@@ -9196,14 +9251,8 @@ app.post('/api/admin/especialista/:id/foto', checkAdmin, uploadEspAdmin, async (
 });
 
 // ── ESPECIALISTA: visibilidade (mostrar/ocultar no site) ───────────────────
-app.patch('/api/especialista/visivel', authEspecialista, async (req, res) => {
-  try {
-    const { visivel } = req.body || {};
-    if (typeof visivel !== 'boolean') return res.status(400).json({ ok: false, error: 'Campo visivel deve ser boolean' });
-    await pool.query(`UPDATE especialistas SET visivel = $1 WHERE id = $2`, [visivel, req.especialistaId]);
-    console.log(`[ESP-VISIB] Especialista #${req.especialistaId} visivel=${visivel}`);
-    return res.json({ ok: true, visivel });
-  } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
+app.patch('/api/especialista/visivel', authEspecialista, (_req, res) => {
+  return res.status(403).json({ok:false,error:'Publicação de especialistas exige aprovação administrativa.'});
 });
 
 // ── ESPECIALISTAS: admin — listar agendamentos ────────────────────────────────
