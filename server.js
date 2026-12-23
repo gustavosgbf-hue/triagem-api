@@ -1,3 +1,4 @@
+import { criarNotificacoesMedico, preferenciasAtivas } from "./medico-notificacoes.js";
 import { registerSolicitacoesEspecialistas } from "./especialista-solicitacoes.js";
 import fs from "fs";
 import https from "https";
@@ -3137,6 +3138,29 @@ async function checkMedico(req, res, next) {
 
 const autenticarMedico = checkMedico;
 
+// Preferences and phone proof are physician-only; no public/patient OTP reuse.
+const avisosMedicos = criarNotificacoesMedico({
+  pool, secret: JWT_SECRET, backgroundWhatsapp: true,
+  sendEmail: async (email, aviso) => {
+    const envio = await enviarResendComFallback({
+      apiKey: process.env.RESEND_API_KEY, from: RESEND_FILA_FROM,
+      fallbackFrom: RESEND_DEFAULT_FROM, to: [email], ...aviso,
+      replyTo: "consultaja24@gmail.com",
+      headers: { "X-Priority": "1", "Priority": "urgent", "Importance": "high" },
+      tag: "paciente-fila"
+    });
+    if (!envio.res.ok || !envio.data?.id) throw Error("email_nao_aceito");
+  }
+});
+avisosMedicos.montarRotas(app, checkMedico);
+if (preferenciasAtivas()) {
+  avisosMedicos.schema().catch(() => console.warn("[MEDICO-NOTIFICACAO] Schema indisponível"));
+  // Persisted WhatsApp work is recovered after a restart; no provider request
+  // holds up checkout/triage or the independently delivered email channel.
+  setInterval(() => avisosMedicos.processarPendentes().catch(() => {}), 15_000).unref?.();
+}
+
+
 // Link de continuidade emitido exclusivamente por médico ativo responsável.
 app.post("/api/medico/atendimento/:id/link-paciente", checkMedico, async (req,res) => {
   res.set("Cache-Control","no-store");
@@ -3936,10 +3960,11 @@ function montarHtmlEmail({ nome, tel, tipo, triagem, linkRetorno, linkAssumir, m
 async function enviarEmailMedicos({
   nome, tel, tipo, triagem, linkRetorno, subject, atendimentoId,
   horarioAgendado, horarioAgendadoRaw, especialidadeSolicitada, fallbackClinico,
-  destinatariosPermitidos
+  destinatariosPermitidos, novaConsultaGeneralista = false
 }) {
   const RESEND_KEY = process.env.RESEND_API_KEY;
-  if (!RESEND_KEY) { console.warn("[EMAIL] RESEND_API_KEY nao definida."); return; }
+  const novosAvisos = novaConsultaGeneralista && preferenciasAtivas();
+  if (!RESEND_KEY && !novosAvisos) { console.warn("[EMAIL] RESEND_API_KEY nao definida."); return; }
   try {
     const medicosResult = await pool.query(
       `SELECT id,nome,email,especialidade
@@ -3971,6 +3996,22 @@ async function enviarEmailMedicos({
       medicos.unshift(adminCadastrado || { id: 0, nome: "Gustavo", email: adminEmail, especialidade: "" });
     }
 
+    if (novosAvisos) {
+      let classificacao;
+      try { classificacao = await avisosMedicos.classificar(atendimentoId); }
+      catch (_) {
+        console.warn("[MEDICO-NOTIFICACAO] Classificação indisponível; aviso não enviado.");
+        return;
+      }
+      if (classificacao === "ignorar") return;
+      if (classificacao === "clinico") {
+        // Once opted into the new flow, don't bypass preferences or the durable
+        // eligibility/uniqueness check on storage failure.
+        await avisosMedicos.dispatch(atendimentoId, medicos).catch(() => console.warn("[MEDICO-NOTIFICACAO] Inicialização indisponível"));
+        return;
+      }
+    }
+    if (!RESEND_KEY) return;
     const PAINEL_URL = "https://painel.consultaja24h.com.br";
     const API_URL = process.env.API_URL || "https://triagem-api.onrender.com";
     // Envia e-mail individual para cada médico com token único
@@ -4661,6 +4702,7 @@ async function notificarMedicos(at) {
   try {
     if (await modoProprietario.tentarReservar(at)) {
       await enviarEmailMedicos({
+        novaConsultaGeneralista: true,
         nome: normalizarNomePaciente(at.nome) || "Nome não informado", tel: at.tel, tipo: at.tipo, triagem: at.triagem,
         linkRetorno: (process.env.SITE_URL || "https://consultaja24h.com.br") + "/triagem.html?consulta=" + at.id,
         atendimentoId: at.id, subject: "RESERVADO PARA VOCÊ - " + (normalizarNomePaciente(at.nome) || "Paciente"),
@@ -4683,6 +4725,7 @@ async function notificarMedicos(at) {
   ]).catch(() => {});
 
   await enviarEmailMedicos({
+    novaConsultaGeneralista: true,
     nome: nomeFila, tel: at.tel, tipo: at.tipo,
     triagem: at.triagem, linkRetorno,
     atendimentoId: at.id,
@@ -4774,6 +4817,7 @@ async function liberarPrioridadesVencidas() {
   for (const at of rows) {
     const nomeFila = normalizarNomePaciente(at.nome) || "Nome não informado";
     await enviarEmailMedicos({
+      novaConsultaGeneralista: true,
       nome: nomeFila,
       tel: at.tel,
       tipo: at.tipo,
