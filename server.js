@@ -1,3 +1,4 @@
+import { registerSolicitacoesEspecialistas } from "./especialista-solicitacoes.js";
 import fs from "fs";
 import https from "https";
 import os from "os";
@@ -8489,6 +8490,9 @@ function removerOcupadosIso(isos, ocupados) {
   if (!ocupados || !ocupados.length) return isos;
   return removerOcupados(isos.map((i) => new Date(i)), ocupados, ESP_DURACAO_MIN).map((d) => d.toISOString());
 }
+
+registerSolicitacoesEspecialistas(app, {pool, checkAdmin}).ensureSchema()
+  .catch(() => console.warn("[SOLICITACOES] Schema indisponível; nova tentativa na próxima solicitação."));
 
 // ── ESPECIALISTAS: listar por especialidade ───────────────────────────────────
 // Wildcard — deve ficar DEPOIS das rotas específicas
