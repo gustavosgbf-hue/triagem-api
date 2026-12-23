@@ -1,3 +1,4 @@
+import {createPilotFlowMessage,newPilotFlowToken} from './julie-native-flow.js';
 // Owner-only WhatsApp simulation: never touch patients, payment providers or clinical queues.
 const clean=v=>String(v??'').trim();
 const normalize=v=>clean(v).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
@@ -8,18 +9,31 @@ const quizPrompt=kind=>kind==='consulta'
  ?'🧪 Conte o que está sentindo, há quanto tempo e se possui alergias ou toma medicamentos. Pode responder naturalmente, em uma única mensagem. Use somente dados fictícios.'
  :'🧪 Informe medicamento fictício, se a dose mudou e se houve efeitos adversos. Pode responder naturalmente, em uma única mensagem. Não envie documentos reais.';
 const payment=kind=>button('🧪 Respostas registradas. '+(kind==='consulta'?'Consulta':'Renovação de receita')+' — '+price(kind==='consulta'?4990:5990)+'. Escolha uma forma de pagamento *simulada*.',[['julie_pilot_pix','Pix teste'],['julie_pilot_card','Cartão teste'],['julie_pilot_cancel','Cancelar']]);
+function startQuiz(s,flowId,flowMode){
+ if(flowId){
+  const token=newPilotFlowToken(),interactive=createPilotFlowMessage(s.kind,flowId,token,flowMode);
+  if(interactive){s.stage='flow';s.flowToken=token;s.flowUntil=Date.now()+15*60000;return {reply:interactive.body.text,interactive};}
+ }
+ s.stage='quiz';return {reply:quizPrompt(s.kind)};
+}
 export function createQuizPilot(){
  const sessions=new Map();
- return (phone,input,{allowed,enabled=false}={})=>{
+ return (phone,input,{allowed,enabled=false,flowId='',flowMode='draft',flowResponse=null}={})=>{
   if(!enabled||!allowed||phone!==allowed)return null;
   const text=clean(input),t=normalize(text);
   if(t==='teste julie'||t==='julie_pilot_menu'){sessions.set(phone,{stage:'choose'});return menu();}
   const s=sessions.get(phone);if(!s)return null;
   if(t==='julie_pilot_cancel'||t==='cancelar teste'){sessions.delete(phone);return {reply:'Simulação encerrada. Nenhum pedido ou cobrança foi criado.'};}
   if(s.stage==='choose'){
-   if(['consulta','julie_pilot_consult'].includes(t)){s.kind='consulta';s.stage='quiz';return {reply:quizPrompt(s.kind)};}
-   if(['renovacao','julie_pilot_renew'].includes(t)){s.kind='renovacao';s.stage='quiz';return {reply:quizPrompt(s.kind)};}
+   if(['consulta','julie_pilot_consult'].includes(t)){s.kind='consulta';return startQuiz(s,flowId,flowMode);}
+   if(['renovacao','julie_pilot_renew'].includes(t)){s.kind='renovacao';return startQuiz(s,flowId,flowMode);}
    return menu();
+  }
+  if(s.stage==='flow'){
+   if(flowResponse && s.flowToken===flowResponse.flow_token && s.kind===flowResponse.tipo && Date.now()<s.flowUntil){
+    delete s.flowToken;delete s.flowUntil;s.stage='payment';return payment(s.kind);
+   }
+   return {reply:'🧪 O formulário ainda não foi concluído. Abra a mensagem anterior ou envie CANCELAR TESTE.'};
   }
   if(s.stage==='quiz'){
    if(text.length<12)return {reply:'Pode me contar um pouco mais? Basta responder normalmente, sem numerar. 💚'};
