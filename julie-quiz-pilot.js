@@ -29,6 +29,10 @@ export function createQuizPilot(){
    if(['renovacao','julie_pilot_renew'].includes(t)){s.kind='renovacao';return startQuiz(s,renewFlowId,flowMode);}
    return menu();
   }
+  if(s.stage==='flow' && t==='julie_pilot_flow_unavailable'){
+    delete s.flowToken;delete s.flowUntil;s.stage='quiz';
+    return {reply:'🧪 O formulário do WhatsApp está temporariamente indisponível. Para continuar a simulação, responda em uma mensagem com dados fictícios.\n\n'+quizPrompt(s.kind)};
+  }
   if(s.stage==='flow'){
    if(flowResponse && s.flowToken===flowResponse.flow_token && s.kind===flowResponse.tipo && Date.now()<s.flowUntil){
     delete s.flowToken;delete s.flowUntil;s.stage='payment';return payment(s.kind);
