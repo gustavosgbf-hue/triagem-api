@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {configurarModalidades,precificarModalidade,calcularUpgrade,calcularRepasse,tipoRelatorio,podeLiberarVideo} from '../v4-modalidades.js';
+const c=configurarModalidades({chatCentavos:11990,videoCentavos:19990,repassePercentual:70});
+test('preço inicial por modalidade',()=>{assert.equal(precificarModalidade(c,'chat'),11990);assert.equal(precificarModalidade(c,'video'),19990)});
+test('diferença exata e sem segunda consulta',()=>assert.equal(calcularUpgrade({config:c,valorPagoCentavos:11990}),8000));
+test('rejeita valores pagos diferentes e upgrade repetido',()=>{assert.equal(calcularUpgrade({config:c,valorPagoCentavos:19990}),null);assert.equal(calcularUpgrade({config:c,valorPagoCentavos:10000}),null)});
+test('repasse em centavos sobre total consolidado',()=>{assert.equal(calcularRepasse({totalPagoCentavos:11990,repassePercentual:70}),8393);assert.equal(calcularRepasse({totalPagoCentavos:19990,repassePercentual:70}),13993)});
+test('preço e percentual não fixos',()=>{const x=configurarModalidades({chatCentavos:15000,videoCentavos:30000,repassePercentual:80});assert.equal(calcularUpgrade({config:x,valorPagoCentavos:15000}),15000);assert.equal(calcularRepasse({totalPagoCentavos:30000,repassePercentual:x.repassePercentual}),24000)});
+test('relatórios distintos',()=>{assert.equal(tipoRelatorio({modalidade:'chat'}),'Chat');assert.equal(tipoRelatorio({modalidade:'video'}),'Vídeo direto');assert.equal(tipoRelatorio({modalidade:'video',upgradePago:true}),'Chat → vídeo')});
+test('vídeo bloqueado até aprovação e recebimento integral',()=>{const base={featureHabilitada:true,upgradeSolicitado:true,medicoAceita:true,pagamentoConfirmado:true,valorPagoCentavos:19990,valorTotalCentavos:19990};assert.equal(podeLiberarVideo(base),true);for(const k of ['featureHabilitada','upgradeSolicitado','medicoAceita','pagamentoConfirmado'])assert.equal(podeLiberarVideo({...base,[k]:false}),false);assert.equal(podeLiberarVideo({...base,valorPagoCentavos:11990}),false)});

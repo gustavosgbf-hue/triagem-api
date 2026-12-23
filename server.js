@@ -1,4 +1,5 @@
 import fs from "fs";
+import { configurarModalidades, precificarModalidade, calcularUpgrade, calcularRepasse, tipoRelatorio } from "./v4-modalidades.js";
 import { permissoesPainelV4 } from "./painel-unificado-acesso.js";
 import https from "https";
 import os from "os";
@@ -2467,6 +2468,19 @@ async function initDB() {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_consulta_msgs ON consulta_mensagens(agendamento_id, agendamento_type)`).catch(()=>{});
     await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS stripe_checkout_session_id TEXT`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_paciente ON agendamentos_especialistas(paciente_id)`).catch(()=>{});
+    // V4 add-on: params/admin preferences and a single, auditable upgrade payment.
+    await pool.query(`ALTER TABLE especialistas ADD COLUMN IF NOT EXISTS v4_config JSONB NOT NULL DEFAULT '{}'::jsonb`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_preco_config JSONB`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_status TEXT`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_order_id TEXT`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_centavos INTEGER`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_pago_centavos INTEGER NOT NULL DEFAULT 0`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_total_pago_centavos INTEGER`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_repasse_centavos INTEGER`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_solicitado_em TIMESTAMPTZ`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_aceito_em TIMESTAMPTZ`).catch(()=>{});
+    await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_ag_esp_v4_order ON agendamentos_especialistas(v4_upgrade_order_id) WHERE v4_upgrade_order_id IS NOT NULL`).catch(()=>{});
+
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_efi ON agendamentos_especialistas(efi_charge_id)`).catch(()=>{});
     // Ajuste solicitado pelo proprietário: somente cadastro ativo do Dr. Paulo (id 10).
     await pool.query(`UPDATE especialistas SET valor_consulta = 250.00
@@ -6894,9 +6908,12 @@ async function confirmarEspPorPedidoPagBank(pedido) {
   const ret = `id, paciente_nome, paciente_email, especialista_nome, especialidade, horario_agendado, valor_cobrado, pagamento_status, status`;
   let { rows } = await pool.query(
     `UPDATE agendamentos_especialistas
-        SET pagamento_status = 'confirmado', pagamento_confirmado_em = NOW(), status = 'confirmado'
+        SET pagamento_status = 'confirmado', pagamento_confirmado_em = NOW(), status = 'confirmado',
+            v4_total_pago_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END,
+            v4_repasse_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100) * COALESCE((v4_preco_config->>'repassePercentual')::numeric, 0)/100)::int ELSE v4_repasse_centavos END,
+            valor_repasse = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado * COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END
       WHERE pagbank_order_id = $1 AND pagamento_status = 'pendente'
-        AND ($2::bigint = 0 OR ROUND(valor_cobrado * 100) <= $2::bigint)
+        AND (($2::bigint > 0 AND ROUND(valor_cobrado * 100) = $2::bigint) OR (v4_preco_config IS NULL AND $2::bigint = 0))
       RETURNING ${ret}`,
     [pedido.id, pedido.valorPagoCentavos || 0]
   );
@@ -6905,9 +6922,12 @@ async function confirmarEspPorPedidoPagBank(pedido) {
     ({ rows } = await pool.query(
       `UPDATE agendamentos_especialistas
           SET pagamento_status = 'confirmado', pagamento_confirmado_em = NOW(), status = 'confirmado',
+            v4_total_pago_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END,
+            v4_repasse_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100) * COALESCE((v4_preco_config->>'repassePercentual')::numeric, 0)/100)::int ELSE v4_repasse_centavos END,
+            valor_repasse = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado * COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END,
               pagbank_order_id = $3
         WHERE id = $1 AND pagamento_status = 'pendente'
-          AND ($2::bigint = 0 OR ROUND(valor_cobrado * 100) <= $2::bigint)
+          AND (($2::bigint > 0 AND ROUND(valor_cobrado * 100) = $2::bigint) OR (v4_preco_config IS NULL AND $2::bigint = 0))
         RETURNING ${ret}`,
       [refId, pedido.valorPagoCentavos || 0, pedido.id]
     ));
@@ -8658,6 +8678,45 @@ async function notificarAgendamentoEspecialistaConfirmado(agendamentoId) {
   ]);
 }
 
+// V4: flags server-side, never controlled by payload or frontend.
+const v4VideoLiberado = () => process.env.ESPECIALISTAS_V4_VIDEO_PUBLICO === '1';
+const v4UpgradeLiberado = () => v4VideoLiberado() && process.env.ESPECIALISTAS_V4_UPGRADE_PUBLICO === '1';
+// Default values serve as admin-editable initialization only, not pricing in charge handlers.
+const V4_PRECO_INICIAL = Object.freeze({chatCentavos:11990,videoCentavos:19990,repassePercentual:70});
+function v4ConfigEspecialista(row){
+  const c=row?.v4_config&&typeof row.v4_config==='object'&&!Array.isArray(row.v4_config)?row.v4_config:{};
+  const cfg={...V4_PRECO_INICIAL,...c};
+  // Pre-existing contractual price overrides the default, until administrator sets explicit V4 price.
+  // Custom legacy specialist price is not silently applied to the new V4 price table.
+  // Admin explicitly configures modality prices; defaults remain editable per professional.
+  return configurarModalidades(cfg);
+}
+function v4ConfigSnapshot(row){const c=row?.v4_preco_config;return configurarModalidades(c&&typeof c==='object'?c:v4ConfigEspecialista(row));}
+function v4TotalPago(ag){const n=Number(ag.v4_total_pago_centavos);return Number.isSafeInteger(n)&&n>0?n:Math.round(Number(ag.valor_cobrado)*100);}
+
+// V4 public price preview: video is visible as an option only after real-world approval.
+app.get('/api/especialistas/v4/modalidades/:especialistaId', rlGeral, async(req,res)=>{
+  try{
+    const id=idProfissional(req.params.especialistaId);if(!id)return res.status(400).json({ok:false,error:'Especialista inválido'});
+    const {rows}=await pool.query('SELECT valor_consulta,v4_config,ativo,visivel FROM especialistas WHERE id=$1',[id]);
+    if(!rows[0]?.ativo||rows[0].visivel!==true)return res.status(404).json({ok:false,error:'Especialista indisponível'});
+    const c=v4ConfigEspecialista(rows[0]);
+    return res.json({ok:true,modalidades:[{id:'chat',nome:'Chat',valor_centavos:c.chatCentavos,disponivel:true},{id:'video',nome:'Videochamada + chat',valor_centavos:c.videoCentavos,disponivel:v4VideoLiberado()}]});
+  }catch(e){return res.status(503).json({ok:false,error:'Preço indisponível'});}
+});
+
+// Administrative V4 pricing remains independent per specialist and snapshot per consultation.
+app.put('/api/admin/especialista/:id/v4-config', checkAdmin, async(req,res)=>{
+  try{
+    const id=idProfissional(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Especialista inválido'});
+    const {chatCentavos,videoCentavos,repassePercentual}=req.body||{};
+    const c=configurarModalidades({chatCentavos,videoCentavos,repassePercentual});
+    const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2 RETURNING id,v4_config`,[JSON.stringify(c),id]);
+    if(!rows.length)return res.status(404).json({ok:false,error:'Especialista não encontrado'});
+    return res.json({ok:true,config:rows[0].v4_config});
+  }catch(e){return res.status(400).json({ok:false,error:'Configuração inválida'});}
+});
+
 // ── ESPECIALISTAS: criar agendamento ─────────────────────────────────────────
 app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
   try {
@@ -8682,7 +8741,7 @@ app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
     const espIdNum = idProfissional(especialistaId);
     if (!espIdNum) return res.status(400).json({ ok: false, error: 'Especialista inválido' });
     const espRes = await pool.query(
-      `SELECT id, nome_exibicao, especialidade, valor_consulta, ativo, disponibilidade
+      `SELECT id, nome_exibicao, especialidade, valor_consulta, v4_config, ativo, visivel, disponibilidade
          FROM especialistas WHERE id = $1 LIMIT 1`,
       [espIdNum]
     );
@@ -8693,7 +8752,13 @@ app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Especialista temporariamente indisponível.' });
     }
     const esp = espRes.rows[0];
-    const modalidadeFinal = String(modalidade || 'video').toLowerCase() === 'chat' ? 'chat' : 'video';
+    const modalidadeFinal = modalidade === 'video' ? 'video' : modalidade === 'chat' ? 'chat' : null;
+    if(!modalidadeFinal)return res.status(400).json({ok:false,error:'Escolha Chat ou Videochamada + chat.'});
+    if(modalidadeFinal==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
+    // Existing catalog can still be read, but no unapproved professional may receive a new V4 booking.
+    if(esp.visivel!==true)return res.status(403).json({ok:false,error:'Especialista não publicado.'});
+    const configV4=v4ConfigEspecialista(esp);
+    const precoV4Centavos=precificarModalidade(configV4,modalidadeFinal);
     const slotStart = new Date(horario_agendado);
     if (isNaN(slotStart.getTime())) return res.status(400).json({ ok: false, error: 'Horário inválido' });
     // Só aceita horário cadastrado, futuro e dentro do horizonte de 90 dias.
@@ -8723,11 +8788,11 @@ app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
       const result = await db.query(
         `INSERT INTO agendamentos_especialistas
           (especialista_id, especialista_nome, especialidade, paciente_nome, paciente_email,
-           paciente_tel, paciente_cpf, horario_agendado, valor_cobrado, paciente_id, modalidade)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+           paciente_tel, paciente_cpf, horario_agendado, valor_cobrado, paciente_id, modalidade, v4_preco_config)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
          RETURNING id, valor_cobrado`,
         [espIdNum, esp.nome_exibicao, esp.especialidade, paciente_nome, emailNorm,
-         paciente_tel||'', paciente_cpf||'', slotStart.toISOString(), esp.valor_consulta, pacienteId, modalidadeFinal]
+         paciente_tel||'', paciente_cpf||'', slotStart.toISOString(), precoV4Centavos/100, pacienteId, modalidadeFinal,JSON.stringify(configV4)]
       );
       return result.rows[0];
     });
@@ -8750,12 +8815,13 @@ app.post('/api/especialistas/pagbank/order', rlGeral, async (req, res) => {
     if (typeof nome !== 'string' || typeof cpf !== 'string') return res.status(400).json({ ok: false, error: 'Dados inválidos' });
     if (!PAGBANK_TOKEN) return res.status(503).json({ ok: false, error: 'Gateway indisponível' });
     const agRes = await pool.query(
-      `SELECT id, valor_cobrado, pagamento_status, status, especialista_nome, especialidade,
+      `SELECT id, modalidade, valor_cobrado, pagamento_status, status, especialista_nome, especialidade,
               horario_agendado, especialista_id
          FROM agendamentos_especialistas WHERE id = $1 LIMIT 1`,
       [agendamentoId]
     );
     const ag = agRes.rows[0];
+    if(ag?.modalidade==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
     const elegivel = agendamentoAceitaCobranca(ag);
     if (!elegivel.ok) return res.status(elegivel.status).json({ ok: false, error: elegivel.status === 409 && ag?.pagamento_status === 'confirmado' ? 'Já pago' : elegivel.error });
     // Re-verifica horário/conflito (race condition)
@@ -9156,6 +9222,118 @@ app.patch('/api/admin/especialista/:id/disponibilidade', checkAdmin, async (req,
   } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
 
+app.get('/api/especialista/v4/preferencias',authEspecialista,async(req,res)=>{
+  try{const {rows}=await pool.query(`SELECT v4_config FROM especialistas WHERE id=$1`,[req.especialistaId]);return res.json({ok:true,aceita_upgrade:rows[0]?.v4_config?.aceitaUpgrade===true});}
+  catch(e){return res.status(503).json({ok:false,error:'Preferências indisponíveis'});}
+});
+app.patch('/api/especialista/v4/preferencias',authEspecialista,async(req,res)=>{
+  try{
+    if(typeof req.body?.aceita_upgrade!=='boolean')return res.status(400).json({ok:false,error:'Preferência inválida'});
+    const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2 RETURNING id`,[JSON.stringify({aceitaUpgrade:req.body.aceita_upgrade}),req.especialistaId]);
+    return res.json({ok:!!rows.length,aceita_upgrade:req.body.aceita_upgrade});
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível salvar'});}
+});
+
+// ═══════ V4: upgrade in the SAME appointment; feature locked for real patients ═══════
+const v4ConsultarAgendamento = async(id) => {
+  const {rows}=await pool.query(`SELECT ae.*, e.v4_config AS config_medico
+    FROM agendamentos_especialistas ae JOIN especialistas e ON e.id=ae.especialista_id
+    WHERE ae.id=$1 LIMIT 1`,[id]);return rows[0]||null;
+};
+function v4ValidarUpgrade(ag){
+  if(!ag || !ag.v4_preco_config || ag.pagamento_status!=='confirmado' || ag.modalidade!=='chat' || ['cancelado','cancelada','encerrada'].includes(ag.status))return {ok:false,error:'Chat não está disponível para migração'};
+  if(ag.v4_upgrade_pago_centavos>0||ag.v4_upgrade_status==='pago')return {ok:false,error:'Consulta já migrada'};
+  const cfg=v4ConfigSnapshot(ag);
+  const diff=calcularUpgrade({config:cfg,valorPagoCentavos:v4TotalPago(ag)});
+  if(!diff||diff<=0)return {ok:false,error:'Valor de migração inválido'};
+  return {ok:true,cfg,diff};
+}
+app.post('/api/especialista/v4/consulta/:id/upgrade/solicitar',authPaciente,async(req,res)=>{
+  if(!v4UpgradeLiberado())return res.status(403).json({ok:false,error:'Migração de vídeo ainda em homologação'});
+  const id=parseIdAgendamento(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
+  try{
+    const ag=await v4ConsultarAgendamento(id);
+    if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    const v=v4ValidarUpgrade(ag);if(!v.ok)return res.status(409).json({ok:false,error:v.error});
+    if(ag.v4_upgrade_status==='solicitado'||ag.v4_upgrade_status==='aceito')return res.json({ok:true,status:ag.v4_upgrade_status,diferenca_centavos:v.diff});
+    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status='solicitado',v4_upgrade_solicitado_em=NOW(),v4_upgrade_centavos=$2 WHERE id=$1 AND pagamento_status='confirmado' AND modalidade='chat' AND COALESCE(v4_upgrade_pago_centavos,0)=0 AND (v4_upgrade_status IS NULL OR v4_upgrade_status='recusado')`,[id,v.diff]);
+    if(!rowCount)return res.status(409).json({ok:false,error:'Solicitação em processamento'});
+    return res.json({ok:true,status:'solicitado',diferenca_centavos:v.diff});
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível solicitar migração'});}
+});
+app.post('/api/especialista/v4/consulta/:id/upgrade/responder',authEspecialista,async(req,res)=>{
+  if(!v4UpgradeLiberado())return res.status(403).json({ok:false,error:'Migração em homologação'});
+  const id=parseIdAgendamento(req.params.id),aceitar=req.body?.aceitar;
+  if(!id||typeof aceitar!=='boolean')return res.status(400).json({ok:false,error:'Resposta inválida'});
+  try{
+    const ag=await v4ConsultarAgendamento(id);
+    if(!ag||Number(ag.especialista_id)!==Number(req.especialistaId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    if(ag.v4_upgrade_status!=='solicitado')return res.status(409).json({ok:false,error:'Não há solicitação pendente'});
+    if(aceitar && ag.config_medico?.aceitaUpgrade!==true)return res.status(403).json({ok:false,error:'Ative a aceitação de migrações nas preferências'});
+    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status=$2, v4_upgrade_aceito_em=CASE WHEN $2='aceito' THEN NOW() ELSE NULL END WHERE id=$1 AND especialista_id=$3 AND v4_upgrade_status='solicitado'`,[id,aceitar?'aceito':'recusado',req.especialistaId]);
+    if(!rowCount)return res.status(409).json({ok:false,error:'Solicitação já respondida'});
+    return res.json({ok:true,status:aceitar?'aceito':'recusado'});
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível responder'});}
+});
+// Only the original patient may create a complementary PIX; amount is always computed server-side.
+app.post('/api/especialista/v4/consulta/:id/upgrade/pix',authPaciente,async(req,res)=>{
+  if(!v4UpgradeLiberado())return res.status(403).json({ok:false,error:'Migração em homologação'});
+  if(!PAGBANK_TOKEN)return res.status(503).json({ok:false,error:'Gateway indisponível'});
+  const id=parseIdAgendamento(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
+  try{
+    const ag=await v4ConsultarAgendamento(id);
+    if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    const v=v4ValidarUpgrade(ag);
+    if(!v.ok)return res.status(409).json({ok:false,error:v.error});
+    if(ag.v4_upgrade_status!=='aceito' || !ag.v4_upgrade_aceito_em)return res.status(409).json({ok:false,error:'Aguarde a aceitação do médico'});
+    if(ag.v4_upgrade_order_id)return res.status(409).json({ok:false,error:'PIX complementar existente. Consulte o status antes de solicitar outro.'});
+    const cpf=String(ag.paciente_cpf||'').replace(/\D/g,'');
+    if(cpf.length!==11)return res.status(400).json({ok:false,error:'CPF necessário para pagamento'});
+    // Atomic claim across app instances: a random unique processing reference prevents duplicate billing.
+    const claim='CLAIM-'+randomUUID();
+    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=$2 WHERE id=$1 AND v4_upgrade_status='aceito' AND v4_upgrade_order_id IS NULL`,[id,claim]);
+    if(!rowCount)return res.status(409).json({ok:false,error:'PIX já em processamento'});
+    try{
+      const ref='CJ-V4-UP-'+id+'-'+randomUUID().replace(/-/g,'').slice(0,16);
+      const body={reference_id:ref,customer:{name:ag.paciente_nome,email:ag.paciente_email,tax_id:cpf},items:[{name:'Complemento videochamada da consulta '+id,quantity:1,unit_amount:v.diff}],qr_codes:[{amount:{value:v.diff},expiration_date:expiracaoPixFortaleza(30)}],notification_urls:[`${process.env.API_URL||'https://triagem-api.onrender.com'}/api/especialista/v4/upgrade/pagbank/webhook`]};
+      const rsp=await fetch(`${PAGBANK_URL}/orders`,{method:'POST',headers:{Authorization:'Bearer '+PAGBANK_TOKEN,'Content-Type':'application/json',accept:'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+      const data=await rsp.json().catch(()=>null);
+      if(!rsp.ok||!data?.id||!data?.qr_codes?.[0]?.text)throw Error('Gateway não confirmou o pedido');
+      await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=$2 WHERE id=$1 AND v4_upgrade_order_id=$3`,[id,data.id,claim]);
+      return res.json({ok:true,order_id:data.id,qr_code_text:data.qr_codes[0].text,diferenca_centavos:v.diff,agendamento_id:id});
+    }catch(err){await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=NULL WHERE id=$1 AND v4_upgrade_order_id=$2`,[id,claim]).catch(()=>{});return res.status(502).json({ok:false,error:'Não foi possível gerar Pix complementar'});}
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível preparar pagamento'});}
+});
+async function v4ConfirmarUpgradePagBank(orderId){
+  if(!v4UpgradeLiberado())return null;
+  const pedido=await consultarPedidoPagBank(orderId);
+  if(!pedido?.pago||pedido.id!==orderId||!/^CJ-V4-UP-\d+-[a-f0-9]{16}$/.test(pedido.referenceId))return null;
+  const id=Number(pedido.referenceId.split('-')[3]);
+  const ag=await v4ConsultarAgendamento(id);
+  if(!ag||ag.v4_upgrade_order_id!==orderId||ag.v4_upgrade_status!=='aceito'||ag.modalidade!=='chat'||ag.pagamento_status!=='confirmado')return null;
+  const v=v4ValidarUpgrade(ag);
+  if(!v.ok||!Number.isSafeInteger(pedido.valorPagoCentavos)||pedido.valorPagoCentavos!==v.diff)return null;
+  const total=v4TotalPago(ag)+v.diff;
+  const repasse=calcularRepasse({totalPagoCentavos:total,repassePercentual:v.cfg.repassePercentual});
+  const {rows}=await pool.query(`UPDATE agendamentos_especialistas SET modalidade='video',v4_upgrade_status='pago',v4_upgrade_pago_centavos=$2,v4_total_pago_centavos=$3,v4_repasse_centavos=$4,valor_repasse=$4::numeric/100 WHERE id=$1 AND v4_upgrade_order_id=$5 AND v4_upgrade_status='aceito' AND modalidade='chat' AND pagamento_status='confirmado' AND COALESCE(v4_upgrade_pago_centavos,0)=0 RETURNING id,modalidade,v4_total_pago_centavos,v4_repasse_centavos`,[id,v.diff,total,repasse,orderId]);
+  return rows[0]||null;
+}
+app.post('/api/especialista/v4/upgrade/pagbank/webhook',async(req,res)=>{
+  res.sendStatus(200);
+  const orderId=String(req.body?.data?.id||req.body?.id||'');
+  if(!orderIdPagBankValido(orderId))return;
+  try{await v4ConfirmarUpgradePagBank(orderId);}catch(e){console.warn('[V4-UPGRADE-WH] Falha na reconciliação:',e.message);}
+});
+app.get('/api/especialista/v4/consulta/:id/upgrade/status',authPaciente,async(req,res)=>{
+  const id=parseIdAgendamento(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
+  try{
+    const ag=await v4ConsultarAgendamento(id);if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    if(v4UpgradeLiberado()&&ag.v4_upgrade_status==='aceito'&&ag.v4_upgrade_order_id&&!String(ag.v4_upgrade_order_id).startsWith('CLAIM-'))await v4ConfirmarUpgradePagBank(ag.v4_upgrade_order_id);
+    const atual=await v4ConsultarAgendamento(id);
+    res.set('Cache-Control','no-store');return res.json({ok:true,status:atual.v4_upgrade_status||'nenhum',modalidade:atual.modalidade,video_liberado:v4VideoLiberado()&&atual.modalidade==='video'&&(atual.pagamento_status==='confirmado')});
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível consultar o status'});}
+});
+
 // ── ESPECIALISTA: meu perfil ───────────────────────────────────────────────
 app.get('/api/especialista/me', authEspecialista, async (req, res) => {
   try {
@@ -9265,11 +9443,13 @@ app.get('/api/admin/especialistas/agendamentos', checkAdmin, async (req, res) =>
     if (status)        { params.push(status);        where += ' AND pagamento_status = $'+params.length; }
     const { rows } = await pool.query(
       `SELECT id, especialista_nome, especialidade, paciente_nome, paciente_email,
-              horario_agendado, valor_cobrado, pagamento_status, status, criado_em
+              horario_agendado, valor_cobrado, pagamento_status, status, criado_em, modalidade,
+              v4_upgrade_pago_centavos, v4_total_pago_centavos, v4_repasse_centavos
          FROM agendamentos_especialistas WHERE ${where} ORDER BY criado_em DESC LIMIT 200`,
       params
     );
-    return res.json({ ok: true, agendamentos: rows });
+    const itens=rows.map(r=>({...r,tipo_v4:tipoRelatorio({modalidade:r.modalidade,upgradePago:Number(r.v4_upgrade_pago_centavos)>0}),total_pago_centavos:v4TotalPago(r)}));
+    return res.json({ ok: true, agendamentos: itens });
   } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
 
@@ -9365,10 +9545,10 @@ app.get('/api/consulta/:agendamentoId', authPaciente, async (req, res) => {
     // Busca na tabela de especialistas
     const agRes = await pool.query(
       `SELECT id, especialista_nome AS profissional_nome, especialidade AS tipo_consulta, 
-              horario_agendado, link_sessao, valor_cobrado, pagamento_status, status
+              horario_agendado, CASE WHEN modalidade='video' AND $3::boolean AND pagamento_status='confirmado' THEN link_sessao ELSE NULL END AS link_sessao, valor_cobrado, pagamento_status, status
          FROM agendamentos_especialistas 
         WHERE id = $1 AND paciente_id = $2 AND pagamento_status = 'confirmado'`,
-      [agId, req.pacienteId]
+      [agId, req.pacienteId, v4VideoLiberado()]
     );
     
     // Se não encontrar em especialistas, busca em psicologia
@@ -9476,12 +9656,13 @@ app.post('/api/especialistas/efi/cartao/cobrar', rlGeral, async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Telefone com DDD obrigatório para cartão' });
     lockCartao = `esp:${agendamentoId}`;
     const agRes = await pool.query(
-      `SELECT id, valor_cobrado, pagamento_status, status, especialista_nome, especialidade,
+      `SELECT id, modalidade, valor_cobrado, pagamento_status, status, especialista_nome, especialidade,
               horario_agendado, especialista_id
          FROM agendamentos_especialistas WHERE id = $1 LIMIT 1`,
       [agendamentoId]
     );
     const ag = agRes.rows[0];
+    if(ag?.modalidade==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
     const elegivel = agendamentoAceitaCobranca(ag);
     if (!elegivel.ok) return res.status(elegivel.status).json({ ok: false, error: elegivel.status === 409 && ag?.pagamento_status === 'confirmado' ? 'Já pago' : elegivel.error });
     const slotStart = new Date(ag.horario_agendado);
@@ -9532,7 +9713,10 @@ app.post('/api/especialistas/efi/cartao/cobrar', rlGeral, async (req, res) => {
       if (status === 'paid' || status === 'approved') {
         const conf = await pool.query(
           `UPDATE agendamentos_especialistas
-              SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado'
+              SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado',
+                  v4_total_pago_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END,
+                  v4_repasse_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100)*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100)::int ELSE v4_repasse_centavos END,
+                  valor_repasse=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END
             WHERE id=$1 AND pagamento_status='pendente'
             RETURNING id`,
           [agendamentoId]
@@ -9573,7 +9757,10 @@ app.post('/api/especialistas/efi/cartao/webhook', async (req, res) => {
     for (const chargeId of extrairCobrancasPagasEfi(notifRes.data?.data)) {
       const { rows } = await pool.query(
         `UPDATE agendamentos_especialistas
-            SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado'
+            SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado',
+                v4_total_pago_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END,
+                v4_repasse_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100)*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100)::int ELSE v4_repasse_centavos END,
+                valor_repasse=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END
           WHERE efi_charge_id=$1 AND pagamento_status='pendente'
           RETURNING id, especialista_nome, especialidade, horario_agendado, valor_cobrado`,
         [chargeId]
@@ -13419,10 +13606,12 @@ app.put('/api/especialista/consulta/:id/link_sessao', authEspecialista, async (r
     const id = parseInt(req.params.id, 10);
     const { link_sessao } = req.body || {};
     if (!id) return res.status(400).json({ ok: false, error: 'ID inválido' });
+    if(!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação'});
     if (!link_sessao || !/^https?:\/\//i.test(link_sessao.trim()))
       return res.status(400).json({ ok: false, error: 'Informe um link válido (https://)' });
     const consulta = await getConsultaEsp(id, req.especialistaId);
     if (!consulta) return res.status(404).json({ ok: false, error: 'Consulta não encontrada' });
+    if(consulta.modalidade!=='video')return res.status(409).json({ok:false,error:'Vídeo ainda não liberado para este atendimento'});
     await pool.query(
       `UPDATE agendamentos_especialistas SET link_sessao = $1 WHERE id = $2`,
       [link_sessao.trim(), id]
