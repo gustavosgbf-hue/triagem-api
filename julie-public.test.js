@@ -104,3 +104,11 @@ test("public specialist search uses current DB snapshot, remembers context and r
  assert.equal((await worker.handle("sender","Paguei e não chegou")).kind,"support");
  assert.equal(calls.some(s=>s.includes("ADD COLUMN IF NOT EXISTS last_specialty")),true);
 });
+test('smart renewal CTA is only available behind the rollout flag',()=>{
+ const on=publicJulieReply('julie_renovacao',false,{smartRenewalEnabled:true});
+ assert.equal(on.kind,'renewal');
+ assert.equal(on.interactive.action.parameters.url,'https://consultaja24h.com.br/renovar/');
+ assert.match(on.reply,/entr[e] na sua conta/i);
+ const off=publicJulieReply('julie_renovacao');
+ assert.equal(off.interactive.action.parameters.url,JULIE_PUBLIC_LINKS.renewal);
+});

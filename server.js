@@ -13704,6 +13704,21 @@ async function enviarEmailRenovacaoAdmin(at) {
   }).catch(e => console.error("[RENOVACAO-EMAIL]", e.message));
 }
 
+async function notificarAppRenovacaoSmart(pacienteId,atendimentoId) {
+  if(!Number.isSafeInteger(Number(pacienteId))||!Number.isSafeInteger(Number(atendimentoId)))return;
+  const {rows}=await pool.query(`SELECT expo_push_token FROM paciente_push_tokens
+    WHERE paciente_id=$1 AND ativo=TRUE ORDER BY id DESC LIMIT 8`,[pacienteId]);
+  const dest=[...new Set(rows.map(r=>String(r.expo_push_token||'')).filter(t=>/^ExponentPushToken\[|^ExpoPushToken\[/.test(t)))];
+  if(!dest.length)return;
+  const response=await fetch('https://exp.host/--/api/v2/push/send',{
+    method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},
+    body:JSON.stringify(dest.map(to=>({to,title:'ConsultaJá24h',body:'Sua solicitação foi recebida e aguarda avaliação médica.',
+      data:{kind:'renewal_status',atendimentoId},sound:'default',priority:'high'}))),
+    signal:AbortSignal.timeout(10000)
+  });
+  if(!response.ok)throw Error('expo_push_unavailable');
+}
+
 async function confirmarRenovacao(at) {
   const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Fortaleza" });
   appendToSheet("Atendimentos", [
@@ -13712,6 +13727,8 @@ async function confirmarRenovacao(at) {
     at.tipo || "", "", String(at.id)
   ]).catch(e => console.error("[RENOVACAO-SHEETS]", e.message));
   enviarEmailRenovacaoAdmin(at).catch(e => console.error("[RENOVACAO-EMAIL]", e.message));
+  if(at.questionario?.origem_pedido==='smart_renewal' && at.conta_paciente_id)
+    notificarAppRenovacaoSmart(at.conta_paciente_id,at.id).catch(e=>console.warn('[SMART-RENEWAL-PUSH]',e.message));
 }
 
 async function pagBankOrderEstaPaga(orderId) {
@@ -13735,7 +13752,7 @@ async function confirmarRenovacaoPorId(id, origem = "manual") {
       WHERE id=$1
         AND tipo LIKE 'renovacao_%'
         AND pagamento_status='pendente'
-      RETURNING id,nome,tel,cpf,tipo,medicacoes,questionario,anexos_urls,endereco_envio,frete_modalidade,frete_valor,email,data_nascimento`,
+      RETURNING id,nome,tel,cpf,tipo,medicacoes,questionario,anexos_urls,endereco_envio,frete_modalidade,frete_valor,email,data_nascimento,conta_paciente_id`,
     [id]
   );
   if (upd.rowCount) {
@@ -13839,7 +13856,8 @@ app.post("/api/renovacao/upload-anexo", rlUpload, upload.single("arquivo"), asyn
     if (!atendimentoId || !["receita_anterior", "documento"].includes(tipo)) return res.status(400).json({ ok: false, error: "Dados de upload inválidos" });
     const ext = (req.file.originalname.split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "");
     if (!["jpg", "jpeg", "png", "webp", "pdf"].includes(ext)) return res.status(400).json({ ok: false, error: "Tipo de arquivo não permitido" });
-    const check = await pool.query(`SELECT id FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
+    const check = await pool.query(`SELECT id,questionario FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
+    if (check.rows[0]?.questionario?.origem_pedido === "smart_renewal") return res.sendStatus(403);
     if (!check.rowCount) return res.status(404).json({ ok: false, error: "Renovação não encontrada" });
     const key = `renovacao/${atendimentoId}/${tipo}-${randomUUID()}.${ext}`;
     await r2.send(new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key, Body: req.file.buffer, ContentType: req.file.mimetype }));
@@ -13853,6 +13871,18 @@ app.post("/api/renovacao/upload-anexo", rlUpload, upload.single("arquivo"), asyn
 });
 
 
+// Existing public checkout routes must not expose or charge private smart renewals by ID alone.
+function smartRenewalOwner(req, row) {
+  if (row?.questionario?.origem_pedido !== "smart_renewal") return true;
+  if (!JWT_SECRET || !row.conta_paciente_id) return false;
+  try {
+    const match = String(req.headers.authorization || "").match(/^Bearer\s+(\S+)$/i);
+    if (!match) return false;
+    const claims = jwt.verify(match[1], JWT_SECRET, { algorithms: ["HS256"] });
+    return claims.tipo === "paciente" && Number(claims.id) === Number(row.conta_paciente_id);
+  } catch { return false; }
+}
+
 // Checkout Stripe para renovação: valor e tipo SEMPRE calculados no servidor.
 // Separado do Checkout de consultas comuns (R$ 49,90).
 app.post("/api/renovacao/stripe/checkout-session", rlGeral, async (req, res) => {
@@ -13861,12 +13891,14 @@ app.post("/api/renovacao/stripe/checkout-session", rlGeral, async (req, res) => 
     const atendimentoId = Number.parseInt(String(req.body?.atendimentoId || ""), 10) || null;
     if (!atendimentoId) return res.status(400).json({ ok: false, error: "Solicitação inválida" });
     const { rows } = await pool.query(
-      `SELECT id,tipo,pagamento_status,frete_valor,email,anexos_urls,stripe_checkout_session_id
+      `SELECT id,tipo,pagamento_status,frete_valor,email,anexos_urls,stripe_checkout_session_id,pagbank_order_id,conta_paciente_id,questionario
        FROM fila_atendimentos WHERE id=$1 AND tipo='renovacao_digital' LIMIT 1`,
       [atendimentoId]
     );
     const at = rows[0];
     if (!at) return res.status(404).json({ ok: false, error: "Solicitação de renovação não encontrada" });
+    if (!smartRenewalOwner(req,at)) return res.sendStatus(404);
+    if (at.questionario?.origem_pedido === "smart_renewal" && at.pagbank_order_id) return res.status(409).json({ok:false,error:"Existe um Pix iniciado. Finalize ou procure suporte antes de trocar de método."});
     if (at.pagamento_status === "confirmado") return res.status(409).json({ ok: false, error: "Pagamento já confirmado", already_paid: true });
     if (!at.anexos_urls?.receita_anterior) return res.status(400).json({ ok: false, error: "Anexe a receita anterior antes do pagamento" });
 
@@ -13891,15 +13923,22 @@ app.post("/api/renovacao/stripe/checkout-session", rlGeral, async (req, res) => 
         console.warn("[RENOVACAO-STRIPE] Sessão anterior não reutilizável:", err.message);
       }
     }
+    if (at.questionario?.origem_pedido === "smart_renewal") {
+      const claimed=await pool.query(`UPDATE fila_atendimentos
+        SET pagamento_metodo='cartao_iniciando' WHERE id=$1 AND pagamento_status='pendente'
+        AND (pagamento_metodo IS NULL OR pagamento_metodo IN ('cartao_iniciando','cartao'))
+        AND pagbank_order_id IS NULL RETURNING id`,[atendimentoId]);
+      if(!claimed.rowCount)return res.status(409).json({ok:false,error:'Outro pagamento já foi iniciado para este pedido.'});
+    }
     const session = await stripe.checkout.sessions.create({
       ui_mode: "embedded_page", mode: "payment",
       line_items: [{ price_data: { currency: "brl", product_data: { name: "Avaliação de renovação de receita — ConsultaJá24h" }, unit_amount: expectedAmount }, quantity: 1 }],
       ...(at.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(at.email) ? { customer_email: at.email } : {}),
       redirect_on_completion: "if_required",
-      return_url: `https://consultaja24h.com.br/renovacao-de-receita/?stripe_return=1&session_id={CHECKOUT_SESSION_ID}`,
+      return_url: at.questionario?.origem_pedido === "smart_renewal" ? `https://consultaja24h.com.br/renovar/?stripe_return=1&session_id={CHECKOUT_SESSION_ID}` : `https://consultaja24h.com.br/renovacao-de-receita/?stripe_return=1&session_id={CHECKOUT_SESSION_ID}`,
       metadata: { atendimento_id: String(atendimentoId), origem: "renovacao_receita" },
       payment_intent_data: { metadata: { atendimento_id: String(atendimentoId), origem: "renovacao_receita" } },
-    });
+    }, at.questionario?.origem_pedido === 'smart_renewal' ? {idempotencyKey:'cj-smart-renewal-card-'+atendimentoId+'-v1'} : undefined);
     await pool.query("UPDATE fila_atendimentos SET stripe_checkout_session_id=$2,pagamento_metodo='cartao' WHERE id=$1 AND pagamento_status='pendente'", [atendimentoId,session.id]);
     return res.json({ ok: true, sessionId: session.id, clientSecret: session.client_secret });
   } catch (e) {
@@ -13917,9 +13956,9 @@ app.get("/api/renovacao/stripe/session-status", rlGeral, async (req, res) => {
     if (session.metadata?.origem!=="renovacao_receita") return res.status(404).json({ ok: false, error: "Sessão não encontrada" });
     const id=Number.parseInt(session.metadata?.atendimento_id,10);
     if (!id) return res.status(400).json({ ok: false, error: "Identificação inválida" });
-    const {rows}=await pool.query("SELECT id,tipo,stripe_checkout_session_id FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%' LIMIT 1",[id]);
+    const {rows}=await pool.query("SELECT id,tipo,stripe_checkout_session_id,questionario,conta_paciente_id FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%' LIMIT 1",[id]);
     const at=rows[0];
-    if (!at || at.stripe_checkout_session_id!==session.id) return res.status(404).json({ ok: false, error: "Sessão não corresponde à solicitação" });
+    if (!at || at.stripe_checkout_session_id!==session.id || !smartRenewalOwner(req,at)) return res.status(404).json({ ok: false, error: "Sessão não corresponde à solicitação" });
     const paid=session.payment_status==="paid" && session.currency==="brl" && session.amount_total===renovacaoValorCentavos(at);
     if (paid) await confirmarRenovacaoPorId(id,"stripe_session_status");
     return res.json({ ok:true, paid, status:session.status });
@@ -13932,26 +13971,44 @@ app.get("/api/renovacao/stripe/session-status", rlGeral, async (req, res) => {
 app.post("/api/renovacao/pagbank/order", rlGeral, async (req, res) => {
   try {
     const { atendimentoId, nome, email, cpf } = req.body || {};
-    if (!atendimentoId || !nome || !cpf) return res.status(400).json({ ok: false, error: "Dados obrigatórios faltando" });
+    if (!atendimentoId) return res.status(400).json({ ok: false, error: "Solicitação inválida" });
     if (!PAGBANK_TOKEN) return res.status(503).json({ ok: false, error: "Gateway de pagamento indisponível" });
-    const q = await pool.query(`SELECT id,tipo,frete_valor,pagamento_status,pagbank_order_id,pagbank_qr_text,pagbank_qr_expira_em FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
+    const q = await pool.query(`SELECT id,tipo,frete_valor,pagamento_status,pagbank_order_id,pagbank_qr_text,pagbank_qr_expira_em,conta_paciente_id,questionario,stripe_checkout_session_id,anexos_urls,nome,cpf,email FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
     if (!q.rowCount) return res.status(404).json({ ok: false, error: "Renovação não encontrada" });
     const renovacao=q.rows[0];
+    if (renovacao.questionario?.origem_pedido !== 'smart_renewal' && (!nome || !cpf)) return res.status(400).json({ok:false,error:'Dados obrigatórios faltando'});
+    if (!smartRenewalOwner(req,renovacao)) return res.sendStatus(404);
+    if (renovacao.questionario?.origem_pedido === "smart_renewal") {
+      if (renovacao.stripe_checkout_session_id) return res.status(409).json({ok:false,error:"Existe um pagamento com cartão iniciado. Finalize ou procure suporte."});
+      if (!renovacao.anexos_urls?.receita_anterior) return res.status(400).json({ok:false,error:"Anexe a receita anterior antes do pagamento."});
+    }
     if (renovacao.pagamento_status!=='pendente') return res.status(409).json({ok:false,error:'Pagamento já confirmado ou solicitação indisponível'});
     if (renovacao.pagbank_order_id && renovacao.pagbank_qr_text && renovacao.pagbank_qr_expira_em &&
         new Date(renovacao.pagbank_qr_expira_em).getTime()>Date.now()+30000) {
       return res.json({ok:true,order_id:renovacao.pagbank_order_id,qr_code_text:renovacao.pagbank_qr_text,reused:true,valor:renovacaoValorCentavos(renovacao)/100});
     }
+    const smart = renovacao.questionario?.origem_pedido === 'smart_renewal';
+    let qrExpiry=new Date(Date.now()+30*60*1000);
+    if(smart){
+      const lock=await pool.query(`UPDATE fila_atendimentos
+        SET pagamento_metodo='pix_iniciando',pagbank_qr_expira_em=COALESCE(pagbank_qr_expira_em,now()+interval '30 minutes')
+        WHERE id=$1 AND pagamento_status='pendente'
+        AND pagamento_metodo IS NULL
+        AND stripe_checkout_session_id IS NULL RETURNING pagbank_qr_expira_em`,[atendimentoId]);
+      if(!lock.rowCount)return res.status(409).json({ok:false,error:'Outro pagamento já foi iniciado para este pedido.'});
+      qrExpiry=new Date(lock.rows[0].pagbank_qr_expira_em);
+      if(qrExpiry.getTime()<=Date.now()+30000)return res.status(409).json({ok:false,error:'O Pix anterior expirou. Solicite suporte para reabrir o pagamento.'});
+    }
     const valorCentavos = renovacaoValorCentavos(renovacao);
-    const expiracaoISO = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const expiracaoISO = qrExpiry.toISOString();
     const orderBody = {
-      reference_id: `RENOV-${atendimentoId}-${Date.now()}`,
-      customer: { name: nome, email: emailSeguroPagBank(email, cpf, "renovacao"), tax_id: String(cpf).replace(/\D/g, "") },
+      reference_id: smart ? `RENOV-${atendimentoId}-SMART` : `RENOV-${atendimentoId}-${Date.now()}`,
+      customer: { name: renovacao.questionario?.origem_pedido === "smart_renewal" ? renovacao.nome : nome, email: emailSeguroPagBank(renovacao.questionario?.origem_pedido === "smart_renewal" ? renovacao.email : email, renovacao.questionario?.origem_pedido === "smart_renewal" ? renovacao.cpf : cpf, "renovacao"), tax_id: String(renovacao.questionario?.origem_pedido === "smart_renewal" ? renovacao.cpf : cpf).replace(/\D/g, "") },
       items: [{ name: q.rows[0].tipo === "renovacao_fisica" ? "Renovação de Receita Física — ConsultaJá24h" : "Renovação de Receita Digital — ConsultaJá24h", quantity: 1, unit_amount: valorCentavos }],
       qr_codes: [{ amount: { value: valorCentavos }, expiration_date: expiracaoISO }],
       notification_urls: [`${process.env.API_URL || "https://triagem-api.onrender.com"}/api/renovacao/pagbank/webhook`]
     };
-    const response = await fetch(`${PAGBANK_URL}/orders`, { method: "POST", headers: { Authorization: `Bearer ${PAGBANK_TOKEN}`, "Content-Type": "application/json", accept: "application/json" }, body: JSON.stringify(orderBody) });
+    const response = await fetch(`${PAGBANK_URL}/orders`, { method: "POST", headers: { Authorization: `Bearer ${PAGBANK_TOKEN}`, "Content-Type": "application/json", accept: "application/json", ...(smart ? {'x-idempotency-key':`CJSmartRenewalPix${atendimentoId}V1`} : {}) }, body: JSON.stringify(orderBody) });
     const data = await response.json();
     if (!response.ok) {
       console.error("[RENOVACAO-PIX] PagBank recusou:", JSON.stringify(data).slice(0, 800));
@@ -13962,7 +14019,7 @@ app.post("/api/renovacao/pagbank/order", rlGeral, async (req, res) => {
     const vinculo=await pool.query(`UPDATE fila_atendimentos
       SET pagbank_order_id=$1,pagbank_qr_text=$3,pagbank_qr_expira_em=$4,pagamento_metodo='pix'
       WHERE id=$2 AND pagamento_status='pendente' RETURNING id`,
-      [data.id,atendimentoId,qr.text,new Date(Date.now()+30*60*1000)]);
+      [data.id,atendimentoId,qr.text,qrExpiry]);
     if (!vinculo.rowCount) return res.status(409).json({ok:false,error:'Pagamento já confirmado. Verifique o status da solicitação.'});
     return res.json({ ok: true, order_id: data.id, qr_code_text: qr.text, valor: valorCentavos / 100 });
   } catch (e) {
@@ -14012,9 +14069,10 @@ app.post("/api/renovacao/efi/cartao/cobrar", rlGeral, async (req, res) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLimpo)) return res.status(400).json({ ok: false, error: "Informe um e-mail válido para pagamento no cartão" });
     const telLimpo = String(telefone).replace(/\D/g, "");
     if (telLimpo.length < 10 || telLimpo.length > 11) return res.status(400).json({ ok: false, error: "Telefone com DDD obrigatório para pagamento no cartão" });
-    const atRes = await pool.query(`SELECT id,tipo,frete_valor,endereco_envio FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
+    const atRes = await pool.query(`SELECT id,tipo,frete_valor,endereco_envio,questionario FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
     if (!atRes.rowCount) return res.status(404).json({ ok: false, error: "Renovação não encontrada" });
     const at = atRes.rows[0];
+    if (at.questionario?.origem_pedido === "smart_renewal") return res.sendStatus(403);
     const efiToken = await efiGetToken();
     const headers = { Authorization: `Bearer ${efiToken}`, "Content-Type": "application/json" };
     const httpsAgent = getEfiAgent();
@@ -14084,9 +14142,10 @@ app.get("/api/renovacao/:id/status", rlGeral, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (!id) return res.status(400).json({ ok: false });
-    const q = await pool.query(`SELECT id,status,pagamento_status,pagbank_order_id FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [id]);
+    const q = await pool.query(`SELECT id,status,pagamento_status,pagbank_order_id,questionario,conta_paciente_id FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [id]);
     if (!q.rowCount) return res.status(404).json({ ok: false });
     const at = q.rows[0];
+    if (!smartRenewalOwner(req,at)) return res.sendStatus(404);
     if (at.pagamento_status === "pendente" && at.pagbank_order_id) {
       try {
         if (await pagBankOrderEstaPaga(at.pagbank_order_id)) {
@@ -14186,7 +14245,53 @@ app.get('/api/reviews', async (req, res) => {
 
 const PORT = process.env.PORT || 10000;
 
-installSmartRenewal(app,pool,{enabled:process.env.JULIE_SMART_RENEWAL_ENABLED === "true",secret:process.env.JWT_SECRET});
+installSmartRenewal(app,pool,{enabled:process.env.JULIE_SMART_RENEWAL_ENABLED === "true",secret:process.env.JWT_SECRET,priceCentavos:Math.round(RENOVACAO_PRECO_BASE*100),documentBase:process.env.R2_PUBLIC_URL});
+// Private smart-renewal attachment: avoids the legacy public upload-by-id route.
+app.post('/api/paciente/smart-renewal/upload-anexo',rlUpload,authPaciente,upload.single('arquivo'),async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(process.env.JULIE_SMART_RENEWAL_ENABLED!=='true')return res.sendStatus(404);
+  const id=Number(req.body?.atendimentoId),file=req.file;
+  if(!Number.isSafeInteger(id)||id<=0||!file?.buffer?.length)return res.status(400).json({ok:false,error:'Arquivo ou pedido inválido.'});
+  const b=file.buffer;
+  let ext='',mime='';
+  if(b.subarray(0,5).toString()==='%PDF-'){ext='pdf';mime='application/pdf';}
+  else if(b.subarray(0,3).equals(Buffer.from([255,216,255]))){ext='jpg';mime='image/jpeg';}
+  else if(b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))){ext='png';mime='image/png';}
+  else if(b.subarray(0,4).toString()==='RIFF'&&b.subarray(8,12).toString()==='WEBP'){ext='webp';mime='image/webp';}
+  if(!ext||!process.env.R2_PUBLIC_URL||!process.env.R2_BUCKET_NAME)return res.status(400).json({ok:false,error:'Documento inválido ou armazenamento indisponível.'});
+  try{
+    const check=await pool.query(`SELECT id,conta_paciente_id,questionario,pagamento_status,status
+       FROM fila_atendimentos WHERE id=$1 AND conta_paciente_id=$2
+       AND tipo='renovacao_digital' AND criado_em>now()-interval '48 hours'`,[id,req.pacienteId]);
+    const at=check.rows[0];
+    if(!at||at.questionario?.origem_pedido!=='smart_renewal'||at.pagamento_status!=='pendente'||at.status!=='pagamento_pendente')return res.sendStatus(404);
+    const key=`renovacao/${id}/receita_anterior-${randomUUID()}.${ext}`;
+    await r2.send(new PutObjectCommand({Bucket:process.env.R2_BUCKET_NAME,Key:key,Body:b,ContentType:mime}));
+    const url=`${String(process.env.R2_PUBLIC_URL).replace(/\/$/,'')}/${key}`;
+    const saved=await pool.query(`UPDATE fila_atendimentos
+      SET anexos_urls=coalesce(anexos_urls,'{}'::jsonb)||$3::jsonb
+      WHERE id=$1 AND conta_paciente_id=$2 AND pagamento_status='pendente' AND status='pagamento_pendente'
+      AND questionario->>'origem_pedido'='smart_renewal' RETURNING id`,[id,req.pacienteId,JSON.stringify({receita_anterior:url})]);
+    if(!saved.rowCount)return res.status(409).json({ok:false,error:'Pedido mudou de status. Atualize a página.'});
+    return res.json({ok:true,documentoRecebido:true});
+  }catch(e){console.warn('[SMART-RENEWAL-UPLOAD]',e.message);return res.status(503).json({ok:false,error:'Não foi possível anexar o documento.'});}
+});
+app.get('/api/paciente/smart-renewal/:id/pix-qr',authPaciente,async(req,res)=>{
+  res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');
+  if(process.env.JULIE_SMART_RENEWAL_ENABLED!=='true')return res.sendStatus(404);
+  const id=Number(req.params.id);
+  if(!Number.isSafeInteger(id)||id<=0)return res.sendStatus(404);
+  try{
+    const q=await pool.query(`SELECT pagbank_qr_text,pagbank_qr_expira_em
+      FROM fila_atendimentos WHERE id=$1 AND conta_paciente_id=$2 AND tipo='renovacao_digital'
+      AND questionario->>'origem_pedido'='smart_renewal'
+      AND pagamento_status='pendente' AND pagbank_qr_expira_em>now()`,[id,req.pacienteId]);
+    if(!q.rows[0]?.pagbank_qr_text)return res.sendStatus(404);
+    const png=await QRCode.toBuffer(q.rows[0].pagbank_qr_text,{type:'png',errorCorrectionLevel:'M',margin:2,width:320});
+    return res.type('png').send(png);
+  }catch{return res.sendStatus(503);}
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log("Servidor rodando na porta", PORT);
   if (envBool("GOOGLE_ADS_CAMPAIGN_AUDIT_ON_START", false)) {
@@ -15006,7 +15111,7 @@ app.get("/api/julie/pix/qr/:token", async(req,res)=>{
 // Administrative-only summary; never disclose identity matches in a WhatsApp response.
 // Production patient access still requires the existing app/web authentication flow.
 const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
-const juliePublicReception = createJuliePublicReception(pool, {whatsappEnabled:juliePixAllowed,lookupSpecialists: async (specialty) => {
+const juliePublicReception = createJuliePublicReception(pool, {whatsappEnabled:juliePixAllowed,smartRenewalEnabled:process.env.JULIE_SMART_RENEWAL_ENABLED === "true",lookupSpecialists: async (specialty) => {
   const {rows} = await pool.query(`SELECT id,nome_exibicao,especialidade,crm,rqe,uf,valor_consulta,disponibilidade
     FROM especialistas WHERE ativo=true AND (visivel=true OR visivel IS NULL)
     AND ($1='all' OR lower(especialidade)=$1) ORDER BY id LIMIT 50`, [specialty]);
