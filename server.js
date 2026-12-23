@@ -1,3 +1,4 @@
+import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.js";
 import fs from "fs";
 import { configurarModalidades, precificarModalidade, calcularUpgrade, calcularRepasse, tipoRelatorio } from "./v4-modalidades.js";
 import { permissoesPainelV4 } from "./painel-unificado-acesso.js";
@@ -8559,7 +8560,7 @@ app.get('/api/especialistas/:especialistaId/horarios', rlGeral, async (req, res)
     const espId = parseInt(req.params.especialistaId, 10);
     if (!espId) return res.status(400).json({ ok: false, error: 'ID inválido' });
     const { rows } = await pool.query(
-      `SELECT disponibilidade, especialidade FROM especialistas WHERE id = $1 AND ativo = true`,
+      `SELECT disponibilidade, especialidade FROM especialistas WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL)`,
       [espId]
     );
     if (!rows.length) return res.status(404).json({ ok: false, error: 'Especialista não encontrado' });
@@ -9815,6 +9816,8 @@ app.patch("/api/admin/medico/:id/rejeitar", checkAdmin, async (req, res) => {
     return res.json({ ok: true, medico: result.rows[0] });
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
+
+registrarOnboardingEspecialistaV4(app, {pool,checkAdmin,medicoBloqueado});
 
 app.patch("/api/admin/medico/:id/mover-especialista", checkAdmin, async (req, res) => {
   const client = await pool.connect();
