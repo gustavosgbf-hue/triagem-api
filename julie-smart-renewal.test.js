@@ -105,3 +105,15 @@ test('smart renewal: expired or doctor tokens cannot create a draft',async()=>{
  assert.equal((await f.call('POST /api/paciente/smart-renewal/draft',wrong)).status,401);
  assert.equal(f.calls.length,0);
 });
+
+test('smart renewal: document from external host is not reused',async()=>{
+ const f=fixture({document:'https://untrusted.example/renovacao/9/old.pdf'});
+ const r=await f.call('POST /api/paciente/smart-renewal/draft',f.req(validDraft));
+ assert.equal(r.status,200);assert.equal(r.body.requiresUpload,true);
+ assert.deepEqual(JSON.parse(f.writes[0][10]),{});
+});
+test('smart renewal: no draft without explicit medical evaluation acknowledgement',async()=>{
+ const f=fixture();
+ const r=await f.call('POST /api/paciente/smart-renewal/draft',f.req({...validDraft,agreeEvaluation:false}));
+ assert.equal(r.status,400);assert.equal(f.calls.length,0);
+});
