@@ -28,6 +28,10 @@ test("public services use approved-domain URL CTA and correct button routing",()
  assert.doesNotMatch(publicJulieReply("oi",false,{greeted:true}).reply,/Sou a Julie/);
  assert.match(publicJulieReply("Quero falar com o doutor").reply,/já realizou ou gostaria/);
  assert.equal(publicJulieReply("julie_whatsapp").kind,"whatsapp_not_ready");
+ const renewal=publicJulieReply("julie_renovacao");
+ assert.match(renewal.reply,/R\$ 59,90/);
+ assert.match(renewal.reply,/receita anterior/);
+ assert.doesNotMatch(renewal.reply,/R\$ 49,90/);
  assert.doesNotMatch(publicJulieReply("julie_whatsapp").reply,/ger[ae]i pix|pix gerado/i);
 });
 test("safety and existing support outrank renewal sales",()=>{
@@ -99,4 +103,12 @@ test("public specialist search uses current DB snapshot, remembers context and r
  assert.equal(rows.get("sender").reply_count,20);
  assert.equal((await worker.handle("sender","Paguei e não chegou")).kind,"support");
  assert.equal(calls.some(s=>s.includes("ADD COLUMN IF NOT EXISTS last_specialty")),true);
+});
+test('smart renewal CTA is only available behind the rollout flag',()=>{
+ const on=publicJulieReply('julie_renovacao',false,{smartRenewalEnabled:true});
+ assert.equal(on.kind,'renewal');
+ assert.equal(on.interactive.action.parameters.url,'https://consultaja24h.com.br/renovar/');
+ assert.match(on.reply,/entr[e] na sua conta/i);
+ const off=publicJulieReply('julie_renovacao');
+ assert.equal(off.interactive.action.parameters.url,JULIE_PUBLIC_LINKS.renewal);
 });

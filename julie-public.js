@@ -54,7 +54,7 @@ export function specialistReply(rows, specialty) {
   const reply=(prefix+note).slice(0,1024);
   return buttons(reply,"specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
 }
-export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false}={}) {
+export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false,smartRenewalEnabled=false}={}) {
   const t=normalize(input);
   if (!t || t.length>1500) return {kind:"unsupported",reply:null,pause:false};
   if (/^(menu|reiniciar|inicio|julie_menu)$/.test(t)) return menu(greeted);
@@ -75,7 +75,7 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
   if (/\b(novidades|receber mensagens|receber ofertas|quero receber|promocoes)\b/.test(t))
     return {kind:"consent_prompt",pause:false,reply:"Se deseja receber mensagens ocasionais da ConsultaJá24h sobre aplicativo e serviços, responda exatamente:\n\nAUTORIZO MENSAGENS DA CONSULTAJÁ24H SOBRE APLICATIVO E SERVIÇOS\n\nÉ opcional. Para cancelar, envie PARAR."};
   if (/^(julie_renovacao)$|\b(renovar|renovacao|receita anterior|receita controlada|receita azul|receita amarela|receita medica)\b/.test(t))
-    return link("Você pode solicitar renovação de receita pelo site, anexando a receita anterior quando necessário. A renovação depende da avaliação médica. 💚","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
+    return smartRenewalEnabled ? link("Já renovou com a ConsultaJá24h? 💚 Entre na sua conta para recuperar um pedido anterior e atualizar apenas as informações necessárias. A renovação custa R$ 59,90 e depende de avaliação médica.","renewal","Repetir pedido","https://consultaja24h.com.br/renovar/") : link("A renovação digital custa R$ 59,90 e depende de avaliação médica. Precisamos conferir a receita anterior e os dados clínicos antes de gerar o Pix. Você pode iniciar pelo formulário seguro. 💚","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
   if (/^(julie_especialistas)$|\b(especialista|psiquiatra|cardiologista|dermatologista|especialidades|agendamento|agendar|rqe)\b/.test(t))
     return buttons("Vou consultar os profissionais e horários disponíveis. 💚","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
   if (/\b(avaliar|avaliacao do aplicativo|avaliar app|deixar avaliacao)\b/.test(t))
@@ -91,7 +91,7 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
   if (/^(oi+|oie+|ola+|bom dia|boa tarde|boa noite|hey|julie|ajuda|hello|teste)[!.\s]*$/.test(t)) return menu(greeted);
   return menu(greeted);
 }
-export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnabled=false} = {}) {
+export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnabled=false,smartRenewalEnabled=false} = {}) {
   let schema;
   const ensure = () => {
     if (!schema) schema = pool.query(`CREATE TABLE IF NOT EXISTS julie_public_reception (
@@ -107,7 +107,7 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
     const row = (await pool.query("SELECT paused, window_started_at, reply_count, last_specialty, greeted FROM julie_public_reception WHERE phone_key=$1",[phoneKey])).rows[0];
     if (!row) return {kind:"unavailable",reply:null};
     const enabledHere = typeof whatsappEnabled==="function" ? whatsappEnabled(phoneKey) : whatsappEnabled;
-    let response = publicJulieReply(text, row.paused, {greeted:row.greeted,whatsappEnabled:enabledHere});
+    let response = publicJulieReply(text, row.paused, {greeted:row.greeted,whatsappEnabled:enabledHere,smartRenewalEnabled});
     const said = normalize(text);
     const explicit = specialistIntent(text);
     const followup = row.last_specialty && /\b(agora|hoje|amanha|proximo|proximos|horario|horarios|tem vaga|quanto custa|preco|valor|rqe|crm|medico|medica)\b/.test(said);
