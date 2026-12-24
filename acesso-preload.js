@@ -8,6 +8,7 @@ import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import {
   criarAcessoAtendimento, exporChave, protegerUrls, lerLinkAssinado,
+  origemVisualizador, tipoVisualizavel,
 } from "./acesso-atendimento.js";
 
 const { Pool } = pg;
@@ -60,6 +61,28 @@ express.response.json = function acessoJson(payload) {
   return jsonOriginal.call(res, corpo);
 };
 
+async function entregarArquivo(req, res, cliente, chave) {
+  const cors = origemVisualizador(req.get("origin"));
+  res.set("Vary", "Origin");
+  if (cors) res.set("Access-Control-Allow-Origin", cors);
+  try {
+    const obj = await cliente.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: chave }));
+    res.set("Content-Type", tipoVisualizavel(obj.ContentType))
+      .set("X-Content-Type-Options", "nosniff")
+      .set("Content-Disposition", "attachment");
+    if (obj.ContentLength) res.set("Content-Length", String(obj.ContentLength));
+    res.on("close", () => { if (!res.writableFinished) obj.Body.destroy?.(); });
+    obj.Body.on("error", (e) => {
+      console.warn("[ARQUIVO] Leitura interrompida:", e.message);
+      res.destroy();
+    });
+    obj.Body.pipe(res);
+  } catch (e) {
+    console.warn("[ARQUIVO] Falha ao ler:", e.message);
+    if (!res.headersSent) res.status(e?.name === "NoSuchKey" ? 404 : 503).send("Arquivo indisponível no momento.");
+  }
+}
+
 function instalar(app) {
   if (app.locals.__acessoInstalado) return;
   app.locals.__acessoInstalado = true;
@@ -69,6 +92,8 @@ function instalar(app) {
     if (!chave) return res.status(403).send("Link expirado ou inválido. Abra o documento novamente pelo atendimento.");
     const cliente = clienteR2();
     if (!cliente || !process.env.R2_BUCKET_NAME) return res.status(503).send("Arquivo indisponível no momento.");
+    // ver=1: devolve os bytes para o visualizador da própria página (o redirect abaixo não pode ser lido por fetch).
+    if (req.query.ver === "1") return entregarArquivo(req, res, cliente, chave);
     try {
       const url = await getSignedUrl(cliente, new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: chave }), { expiresIn: 300 });
       return res.redirect(302, url);

@@ -241,3 +241,19 @@ export function lerLinkAssinado(t, segredo = process.env.JWT_SECRET) {
     return d.k;
   } catch { return null; }
 }
+
+// ── Visualizador na própria página (/api/arquivo?ver=1) ──────────────────────
+const ORIGENS_VISUALIZADOR = new Set([
+  "https://consultaja24h.com.br",
+  "https://www.consultaja24h.com.br",
+  "https://painel.consultaja24h.com.br",
+]);
+export function origemVisualizador(origem) {
+  return ORIGENS_VISUALIZADOR.has(String(origem || "")) ? String(origem) : null;
+}
+
+// Só PDF e imagens comuns saem com o tipo real; o resto vira download genérico.
+export function tipoVisualizavel(tipo) {
+  const t = String(tipo || "").toLowerCase().split(";")[0].trim();
+  return /^(application\/pdf|image\/(jpeg|png|webp|gif|heic|heif))$/.test(t) ? t : "application/octet-stream";
+}

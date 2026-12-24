@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   gerarChave, hashChave, chaveObjetoProtegido, protegerUrls, linkAssinado, lerLinkAssinado,
+  origemVisualizador, tipoVisualizavel,
 } from "../acesso-atendimento.js";
 
 const SEG = "segredo-de-teste-ficticio";
@@ -39,4 +40,18 @@ test("link assinado só abre o objeto para o qual foi gerado", () => {
   assert.equal(lerLinkAssinado(t, SEG), "chat/a.pdf");
   assert.equal(lerLinkAssinado(t, "outro-segredo"), null);
   assert.equal(lerLinkAssinado("lixo", SEG), null);
+});
+
+test("visualizador só libera as origens da plataforma", () => {
+  assert.equal(origemVisualizador("https://consultaja24h.com.br"), "https://consultaja24h.com.br");
+  assert.equal(origemVisualizador("https://painel.consultaja24h.com.br"), "https://painel.consultaja24h.com.br");
+  for (const o of ["https://consultaja24h.com.br.invalid", "http://consultaja24h.com.br", "null", "", undefined]) {
+    assert.equal(origemVisualizador(o), null);
+  }
+});
+
+test("visualizador não devolve HTML nem SVG como página", () => {
+  assert.equal(tipoVisualizavel("application/pdf"), "application/pdf");
+  assert.equal(tipoVisualizavel("image/JPEG; x=1"), "image/jpeg");
+  for (const t of ["text/html", "image/svg+xml", "", undefined]) assert.equal(tipoVisualizavel(t), "application/octet-stream");
 });
