@@ -102,3 +102,8 @@ test('recovers same uncertain order, never creates another database row, accepts
  assert.equal(Number((await pool.query('SELECT count(*) FROM julie_owner_payments WHERE owner_phone=$1',[recoveryOwner])).rows[0].count),1);
  }finally{await pool.end()}
 });
+
+test('PagBank validation diagnostic records only allowlisted parameter names, never payer data',async()=>{
+ const gateway=makeOwnerGateways({pagbankToken:'fixture',customer:cust,fetcher:async()=>({ok:false,status:400,json:async()=>({error_messages:[{code:'40002',parameter_name:'customer.email',description:'private data'},{code:'40002',parameter_name:'secret@example.com'}]})})});
+ await assert.rejects(()=>gateway.create(row),/pagbank_http_400_40002_40002_field_customer_email$/);
+});
