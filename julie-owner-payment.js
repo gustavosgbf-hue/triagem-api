@@ -46,8 +46,12 @@ export function makeOwnerGateways({stripe,stripeLive=false,pagbankToken,customer
   const res=await fetcher('https://api.pagseguro.com'+path,{...opts,headers:{Authorization:'Bearer '+pagbankToken,Accept:'application/json','Content-Type':'application/json',...opts.headers},signal:AbortSignal.timeout(12000)});
   if(!res.ok){
     const body=await res.json().catch(()=>({}));
-    const codes=(Array.isArray(body.error_messages)?body.error_messages:[]).map(e=>String(e.code||'')).filter(code=>/^[A-Za-z0-9_]{1,40}$/.test(code)).slice(0,4);
-    throw Error('pagbank_http_'+res.status+(codes.length?'_'+codes.join('_'):''));
+    const errs=Array.isArray(body.error_messages)?body.error_messages:[];
+    const codes=errs.map(e=>String(e.code||'')).filter(code=>/^[A-Za-z0-9_]{1,40}$/.test(code)).slice(0,4);
+    // Parameter paths only. Never store the provider's free text or payer data.
+    const allowed=new Set(['reference_id','customer','customer.name','customer.email','customer.tax_id','customer.phones','customer.phones[0].country','customer.phones[0].area','customer.phones[0].number','items','items[0].name','items[0].quantity','items[0].unit_amount','items[0].reference_id','qr_codes','qr_codes[0].amount','qr_codes[0].amount.value','qr_codes[0].expiration_date','notification_urls','notification_urls[0]','x-idempotency-key','idempotency_key']);
+    const fields=[...new Set(errs.map(e=>String(e.parameter_name||'')).filter(x=>allowed.has(x)))].slice(0,2).map(x=>x.replace(/[^A-Za-z0-9_]/g,'_'));
+    throw Error('pagbank_http_'+res.status+(codes.length?'_'+codes.join('_'):'')+(fields.length?'_field_'+fields.join('_') : ''));
   }
   return res.json();
  }
@@ -100,7 +104,7 @@ export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify
  async function describe(row){
   if(!row)return {reply:'Nenhum pagamento piloto encontrado.'};
   if(row.status==='paid')return btn('Pagamento REAL de '+money(row.amount)+' confirmado pelo gateway. Piloto concluído; nenhum atendimento real criado.',check());
-  if(row.status==='expired')return btn('O gateway confirmou que a cobrança expirou.',check());
+  if(row.status==='expired')return btn(row.last_error?.startsWith('owner_manual_reconciliation_')?'O teste anterior foi encerrado após conferência do extrato, sem pagamento identificado.':'O gateway confirmou que a cobrança expirou.',check());
   if(row.status!=='pending')return {reply:uncertain};
   if(new Date(row.expires_at).getTime()<=clock())return btn('O prazo local passou; aguardando confirmação do gateway antes de autorizar outra cobrança.',check());
   if(row.method==='pix')return {reply:'Pix REAL do teu teste — '+money(row.amount)+'. Copia e cola:\n\n'+row.pix_code+'\n\nApós pagar, envie VERIFICAR PAGAMENTO REAL.',ownerPilotImage:true,qrUrl:qrLink(row.id),interactive:undefined};
