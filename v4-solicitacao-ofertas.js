@@ -56,9 +56,9 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     try{await db.query('BEGIN');const out=await fn(db);await db.query('COMMIT');return out;}catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
   }
   async function medico(db,id){
-    const {rows}=await db.query("SELECT id,nome_exibicao,especialidade,crm,rqe,uf,ativo,visivel,disponibilidade,v4_config FROM especialistas WHERE id=$1",[id]);
+    const {rows}=await db.query("SELECT id,nome_exibicao,especialidade,crm,rqe,uf,ativo,visivel,disponibilidade,v4_config,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em,(senha_hash IS NOT NULL) AS credencial_criada FROM especialistas WHERE id=$1",[id]);
     const m=rows[0];
-    if(!m?.ativo||m.visivel!==true||spec(m.especialidade)!=='psiquiatria'||!String(m.rqe??'').trim())throw fail(403,'Especialista ainda não liberado para solicitações.');
+    if(!m?.ativo||(m.visivel!==true&&!(m.v4_rqe_verificado_em&&m.credencial_criada))||spec(m.especialidade)!=='psiquiatria'||!String(m.rqe??'').trim())throw fail(403,'Especialista ainda não liberado para solicitações.');
     return m;
   }
   async function avisar(a){

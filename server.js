@@ -9068,7 +9068,7 @@ async function enviarAvisoOfertaV4({to,subject,html,key}){
 }
 async function notificarNovaSolicitacaoV4({id,especialidade,modalidade}){
   if(!v4OfertasEnabled()||especialidade!=='psiquiatria'||modalidade!=='chat')return;
-  const {rows}=await pool.query("SELECT id,email FROM especialistas WHERE LOWER(especialidade)='psiquiatria' AND ativo=true AND visivel=true AND COALESCE(rqe,'')<>'' AND COALESCE(email,'')<>''");
+  const {rows}=await pool.query("SELECT id,email FROM especialistas WHERE LOWER(especialidade)='psiquiatria' AND ativo=true AND (visivel=true OR ((to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL AND senha_hash IS NOT NULL)) AND COALESCE(rqe,'')<>'' AND COALESCE(email,'')<>''");
   await Promise.allSettled(rows.map(m=>enviarAvisoOfertaV4({to:m.email,subject:'ConsultaJá24h | Nova solicitação de horário',html:'<p>Uma solicitação de atendimento está disponível. Acesse seu painel para conferir a preferência e oferecer um horário.</p><p><a href="https://painel.consultaja24h.com.br/">Abrir painel</a></p>',key:'solicitacao-v4-'+id+'-'+m.id})));
 }
 const gatewayOfertaV4={
@@ -9889,7 +9889,7 @@ app.patch("/api/admin/medico/:id/rejeitar", checkAdmin, async (req, res) => {
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
 
-registrarOnboardingEspecialistaV4(app, {pool,checkAdmin,medicoBloqueado});
+registrarOnboardingEspecialistaV4(app, {pool,checkAdmin,medicoBloqueado,sendMail:enviarAvisoOfertaV4,apiBaseUrl:process.env.API_URL||"https://triagem-api.onrender.com"});
 
 app.patch("/api/admin/medico/:id/mover-especialista", checkAdmin, async (req, res) => {
   const client = await pool.connect();
