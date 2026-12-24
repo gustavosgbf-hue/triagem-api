@@ -21,7 +21,7 @@ function initial(row,now){
 export function estadoSandboxModalidades(row,now=Date.now()){return initial(row,now);}
 export function alterarSandboxModalidades(row,b,now=Date.now()){
  if(!b||typeof b!=='object'||Array.isArray(b))return bad('Ação inválida.');
- const a=b.acao,allowed=a==='adicionar_lote'?['acao','grupos']:a==='resetar'?['acao']:['adicionar','remover'].includes(a)?['acao','modalidade','horarios']:['acao','data'];
+ const a=b.acao,rec=a==='adicionar_recorrencia',allowed=['adicionar_lote','adicionar_recorrencia'].includes(a)?['acao','grupos']:a==='resetar'?['acao']:['adicionar','remover'].includes(a)?['acao','modalidade','horarios']:['acao','data'];
  if(Object.keys(b).some(k=>!allowed.includes(k)))return bad('Ação inválida.');
  if(a==='resetar')return {ok:true,disponibilidade:[],disponibilidade_video:[],dias_bloqueados:[]};
  const r=initial(row,now);if(!r.ok)return r;
@@ -30,15 +30,15 @@ export function alterarSandboxModalidades(row,b,now=Date.now()){
   const key=keys[mode],result=alterarAgendaComBloqueios(r[key],config,body,now);
   if(!result.ok)return result;r[key]=result.slots;r.dias_bloqueados=result.dias_bloqueados;return {ok:true};
  };
- if(a==='adicionar_lote'){
+ if(a==='adicionar_lote'||rec){
   if(!Array.isArray(b.grupos)||!b.grupos.length||b.grupos.length>14)return bad('Selecione até sete dias.');
   const chunks=new Map(),days=new Set();let total=0;
   for(const g of b.grupos){
    if(!g||typeof g!=='object'||Array.isArray(g)||Object.keys(g).some(k=>!['modalidade','horarios'].includes(k))||!modes.includes(g.modalidade)||!Array.isArray(g.horarios)||!g.horarios.length)return bad('Modalidade ou horários inválidos.');
-   total+=g.horarios.length;if(total>MAX_BATCH)return bad('Limite de 336 horários por operação.');
+   total+=g.horarios.length;if(total>(rec?MAX:MAX_BATCH))return bad(rec?'Limite de 2.000 horários por operação.':'Limite de 336 horários por operação.');
    for(const s of g.horarios){
     if(!slotVal(s,now))return bad('Horário inválido ou fora dos próximos 90 dias.');
-    const d=day(slotTs(s));days.add(d);if(days.size>MAX_DAYS)return bad('Limite de sete dias por operação.');
+    const d=day(slotTs(s));days.add(d);if(days.size>(rec?91:MAX_DAYS))return bad('Limite de dias por operação.');
     const key=g.modalidade+':'+d;if(!chunks.has(key))chunks.set(key,{mode:g.modalidade,slots:new Set()});chunks.get(key).slots.add(new Date(slotTs(s)).toISOString());
    }
   }
@@ -67,10 +67,17 @@ function hh(h,m){return String(Number(h)).padStart(2,'0')+':'+String(Number(m||0
 // Explicit weekday groups are resolved by the calendar, never by an LLM.
 // "terça e quarta" is a list, "terça a quinta" is an inclusive range.
 // Every nonseparator part of the original text must be consumed.
-export function interpretarDiasModalidades(text,hoje){
- const s=norm(text),start=dateTs(hoje);if(!Number.isFinite(start))return null;
+export function interpretarDiasModalidades(text,hoje,semana=null){
+ let s=norm(text);const start=dateTs(hoje),week=semana?dateTs(semana):null;if(!Number.isFinite(start))return null;
  const sep='(?:a|ate|e|,\\s*(?:e\\s+)?)';
  const lista=dayName+'(?:\\s*'+sep+'\\s*'+dayName+')*';
+ // Also support "vídeo das 8 às 12, nos dias terça e quinta".
+ const intervalo='(?:das?|de|entre)?\\s*\\d{1,2}(?:[:h]\\d{2})?\\s*(?:h|horas?)?\\s*(?:as|ate|a|e)\\s*\\d{1,2}(?:[:h]\\d{2})?\\s*(?:h|horas?)?';
+ const reversed=new RegExp('\\b(videochamada|video|chat)\\s+('+intervalo+')(?:\\s*,\\s*(?:(?:nos?\\s+dias?|na[s]?|as?)\\s+)?|\\s+(?:nos?\\s+dias?|na[s]?|as?)\\s+)('+lista+')\\b','g');
+ s=s.replace(reversed,(_all,mode,time,days)=>days+' '+mode+' '+time);
+ const weekEnd=week===null?null:week+6*D;
+ const resolve=(cursor,name)=>week===null?nextNamed(cursor,name):nextNamed(week,name);
+
  const rx=new RegExp('(?:\\bde\\s+)?('+lista+')\\s+(videochamada|video|chat)\\s*(?:das?|de|entre)?\\s*(\\d{1,2})(?:[:h](\\d{2}))?\\s*(?:h|horas?)?\\s*(?:as|ate|a|e)\\s*(\\d{1,2})(?:[:h](\\d{2}))?\\s*(?:h|horas?)?','g');
  let cursor=start,last=0;const periodos=[];
  for(const m of s.matchAll(rx)){
@@ -78,16 +85,17 @@ export function interpretarDiasModalidades(text,hoje){
   last=m.index+m[0].length;
   const tokens=[...m[1].matchAll(new RegExp(dayName,'g'))];
   const modalidade=m[2]==='chat'?'chat':'video',inicio=hh(m[3],m[4]),fim=hh(m[5],m[6]);
-  let prev=nextNamed(cursor,tokens[0][0]);const datas=[prev];
+  let prev=resolve(cursor,tokens[0][0]);const datas=[prev];
   for(let i=1;i<tokens.length;i++){
    const before=tokens[i-1],cur=tokens[i],connector=m[1].slice(before.index+before[0].length,cur.index).trim();
-   const end=nextNamed(prev,cur[0]);
+   const end=resolve(prev,cur[0]);
    if(connector==='a'||connector==='ate'){
+    if(end<prev)return null;
     for(let d=prev+D;d<=end;d+=D)datas.push(d);
    }else if(end!==prev)datas.push(end);
    prev=end;
   }
-  if(periodos.length+datas.length>14||datas.some(d=>d>start+90*D))return null;
+  if(periodos.length+datas.length>14||datas.some(d=>d>start+90*D||(weekEnd!==null&&d>weekEnd)))return null;
   for(const d of datas)periodos.push({data:day(d),modalidade,inicio,fim});
   cursor=prev;
  }
@@ -102,12 +110,14 @@ export function proximaDataDiaSemana(nome,hoje){
  return Number.isFinite(start)&&weekday(nome)>=0?day(nextNamed(start,nome)):null;
 }
 export async function previewSandboxModalidades({body,row,interpretar,agora=Date.now()}){
- if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['texto','data'].includes(k)))return bad('Informe apenas dias e horários.');
+ if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['texto','data','escopo'].includes(k)))return bad('Informe apenas dias e horários.');
  const texto=typeof body.texto==='string'?body.texto.trim():'',d=dateTs(body.data),f=norm(texto);
  if(texto.length<4||texto.length>240||!Number.isFinite(d)||d+D<=agora||d>agora+90*D)return bad('Informe um comando curto e uma data válida.');
  if(/@|\b(cpf|telefone|paciente|diagnostico|prontuario|receita|rg|email|e-mail)\b|\d{8,}/i.test(f))return bad('Use apenas dias e horários, sem dados de pacientes.');
  if(/\b(nao|sem|imediat[oa]|recorrente|recorrencia|toda[s]?|sempre|semanal|bloquear|fechar|remover|desbloquear|cancelar)\b/i.test(f))return bad('Crie horários concretos de chat ou vídeo de teste. Para repetir ou bloquear, use os controles da agenda.');
- let p=interpretarDiasModalidades(texto,day(agora)),origem='regra';
+ const selectedWeek=body.escopo==='semana'?day(d-((new Date(d+12*3600000).getUTCDay()+6)%7)*D):null;
+ if(body.escopo!==undefined&&!['semana','proximos'].includes(body.escopo))return bad('Escopo inválido.');
+ let p=interpretarDiasModalidades(texto,day(agora),selectedWeek),origem='regra';
  if(!p){
   // Never let model-generated calendar dates override explicitly named weekdays.
   if(diasSemanaNoTexto(texto).length)return bad('Informe cada grupo de dias com modalidade e horas numéricas. Ex.: terça e quarta chat das 13 às 17, sexta vídeo das 17 às 19.');
@@ -122,6 +132,7 @@ export async function previewSandboxModalidades({body,row,interpretar,agora=Date
  for(const q of p.periodos){
   if(!q||typeof q!=='object'||Array.isArray(q)||Object.keys(q).some(k=>!['data','modalidade','inicio','fim'].includes(k))||!modes.includes(q.modalidade))return bad('Modalidade ou intervalo inválido.');
   const date=dateTs(q.data),ini=mins(q.inicio),fim=mins(q.fim,true);
+  if(selectedWeek&&(q.data<selectedWeek||date>dateTs(selectedWeek)+6*D))return bad('O intervalo não pertence à semana selecionada.');
   if(!Number.isFinite(date)||!Number.isFinite(ini)||!Number.isFinite(fim)||ini>=fim||date+ini*M<=agora||date+(fim-30)*M>agora+90*D)return bad('Um dos intervalos está no passado ou fora do limite.');
   days.add(q.data);if(days.size>MAX_DAYS)return bad('Use até sete dias por solicitação.');
   if(current.dias_bloqueados.includes(q.data))return bad('Um dos dias está bloqueado. Desbloqueie-o antes de continuar.');

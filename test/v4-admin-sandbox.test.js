@@ -81,6 +81,18 @@ test('isolated DB: same actual calendar engine for doctor and owner; sandbox can
   const batch={acao:'adicionar_lote',grupos:[{modalidade:'video',horarios:[start,end]},{modalidade:'chat',horarios:[start2]}]};
   const concurrent=await Promise.all(Array.from({length:30},()=>req(ap,batch)));assert(concurrent.every(x=>x.status===200));
   const state2=(await req(ap)).d;assert.equal(state2.disponibilidade.length,1);assert.equal(state2.disponibilidade_video.length,2);
+  const nowPreview=await fetch(base+ROOT+'/imediato',{method:'POST',headers:{Authorization:'Bearer owner-token','Content-Type':'application/json'},body:JSON.stringify({texto:'chat agora por duas horas'})});assert.equal(nowPreview.status,200);const nowData=await nowPreview.json();
+  assert.deepEqual((await req(ap)).d.imediato,{});
+  assert.equal((await req(ap,{acao:'imediato',modalidade:'chat',ate:nowData.ate})).status,200);
+  assert.equal((await req(ap)).d.imediato.chat,nowData.ate);
+  assert.equal((await req(ap,{acao:'encerrar_imediato',modalidade:'chat'})).status,200);
+  assert.deepEqual((await req(ap)).d.imediato,{});
+  const recurPreview=await fetch(base+ROOT+'/recorrencia',{method:'POST',headers:{Authorization:'Bearer owner-token','Content-Type':'application/json'},body:JSON.stringify({texto:'a cada 15 dias por 30 dias',data:day})});assert.equal(recurPreview.status,200);const recur=await recurPreview.json();
+  assert.deepEqual((await req(ap)).d.disponibilidade,state2.disponibilidade);
+  const recBody={acao:'adicionar_recorrencia',grupos:recur.grupos};assert.equal((await req(ap,recBody)).status,200);
+  const first=(await req(ap)).d;assert.equal((await req(ap,recBody)).status,200);assert.deepEqual((await req(ap)).d.disponibilidade_video,first.disponibilidade_video);
+  await req(ap,{acao:'resetar'});await req(ap,batch);
+
   assert.equal((await req(ap,{acao:'adicionar_lote',grupos:[{modalidade:'chat',horarios:[start]},{modalidade:'video',horarios:['invalid']}]})).status,400);
   assert.deepEqual((await req(ap)).d.disponibilidade,state2.disponibilidade);
   assert.deepEqual((await pool.query('SELECT disponibilidade,v4_config FROM especialistas WHERE id=1')).rows[0],before);
