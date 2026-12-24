@@ -22,6 +22,7 @@ import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
+import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.js";
 import { parsePilotFlowResponse } from "./julie-native-flow.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
@@ -15328,6 +15329,34 @@ async function julieSendOfficial(to, payload) {
   return data.messages[0].id;
 }
 const julieSendText=(to,body)=>julieSendOfficial(to,{type:"text",text:{body}});
+// Explicit owner-only REAL payment pilot; separate records and references, default OFF.
+const julieOwnerRealEnabled = process.env.JULIE_OWNER_PAYMENT_REAL_ENABLED === "true" &&
+  process.env.JULIE_TEST_MODE === "true" && process.env.JULIE_TEST_USE_PUBLIC !== "true";
+const julieOwnerPayment = makeOwnerPaymentPilot({
+  pool, enabled:julieOwnerRealEnabled, owner:julieTestNormalizePhone(process.env.JULIE_TEST_PHONE),
+  gateways:makeOwnerGateways({
+    stripe, stripeLive:/^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY || ""),
+    pagbankToken:PAGBANK_TOKEN,
+    customer:{name:process.env.JULIE_OWNER_PAYMENT_NAME, tax_id:process.env.JULIE_OWNER_PAYMENT_CPF, email:process.env.JULIE_OWNER_PAYMENT_EMAIL},
+    returnUrl:"https://triagem-api.onrender.com/api/julie/owner-payment/return"
+  }),
+  qrLink:id=> "https://triagem-api.onrender.com/api/julie/owner-payment/qr/"+encodeURIComponent(jwt.sign({scope:"julie_owner_real_qr",id},JWT_SECRET,{expiresIn:"30m"})),
+  notify:julieSendText
+});
+app.get("/api/julie/owner-payment/return",(_req,res)=>res.set("Cache-Control","no-store").type("text").send("Piloto Julie. Volte ao WhatsApp e envie VERIFICAR PAGAMENTO REAL. Nenhum atendimento foi criado."));
+app.get("/api/julie/owner-payment/qr/:token", async (req,res)=>{
+  res.set("Cache-Control","no-store");
+  if(!julieOwnerRealEnabled)return res.sendStatus(404);
+  try{
+    const t=jwt.verify(req.params.token,JWT_SECRET,{algorithms:["HS256"]});
+    if(t.scope!=="julie_owner_real_qr")return res.sendStatus(404);
+    const code=await julieOwnerPayment.qr(t.id);
+    if(!code)return res.sendStatus(404);
+    return res.type("png").send(await QRCode.toBuffer(code,{type:"png",margin:2,width:420,errorCorrectionLevel:"M"}));
+  }catch{return res.sendStatus(404);}
+});
+if(julieOwnerRealEnabled)setInterval(()=>julieOwnerPayment.tick().catch(()=>console.warn("[JULIE_OWNER] reconciliation unavailable")),60000).unref();
+
 const julieVerifyOtp=createJulieIdentityOtp(pool,{
   // Isolate Julie from the legacy app's sender and activation settings.
   otpEnv:{
@@ -15526,9 +15555,12 @@ app.post("/webhook", async (req, res) => {
            // The owner's full test/admin simulator remains isolated from public traffic.
           // Public routing stays within reception and a separately allowlisted payment pilot; never call the owner simulator.
           let state;
-          const pilotReply = isTestSender ? julieQuizPilot(from,input,{allowed,enabled:true,
+          const ownerPaymentReply = isTestSender ? await julieOwnerPayment.handle(from,input,message.id,true) : null;
+          const pilotReply = !ownerPaymentReply && isTestSender ? julieQuizPilot(from,input,{allowed,enabled:true,
             flowId:process.env.JULIE_PILOT_FLOW_ID || '',renewFlowId:process.env.JULIE_RENEW_FLOW_ID || '',flowMode:process.env.JULIE_PILOT_FLOW_MODE || 'draft',flowResponse}) : null;
-          if (pilotReply) {
+          if (ownerPaymentReply) {
+            state = ownerPaymentReply;
+          } else if (pilotReply) {
             state = pilotReply;
           } else if (isTestSender) {
             const session = julieDemoSession(from);
@@ -15561,7 +15593,7 @@ app.post("/webhook", async (req, res) => {
             console.info("[JULIE_PUBLIC] Reception intent", { kind: state.kind, replied: !!state.reply });
           }
           if (!state?.reply) continue;
-          if(state.qrUrl && !isTestSender) {
+          if(state.qrUrl && (!isTestSender || (ownerPaymentReply && state.ownerPilotImage && julieOwnerRealEnabled))) {
             // QR image is requested from our own signed, short-lived URL.
             try { await julieSendOfficial(message.from,{type:"image",image:{link:state.qrUrl}}); }
             catch(error){console.warn("[JULIE_WA_PIX] QR image unavailable; copy-and-paste text still sent",error?.name);}
