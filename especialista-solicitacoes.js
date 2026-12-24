@@ -32,7 +32,7 @@ export function validateRequest(body) {
   return {id: body.request_id.toLowerCase(), especialidade:body.especialidade, modalidade:body.modalidade, nome, contato, preferencia:body.preferencia};
 }
 
-export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchImpl = globalThis.fetch, env = process.env, limiter} = {}) {
+export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchImpl = globalThis.fetch, env = process.env, limiter, onNew} = {}) {
   let schemaPromise;
   function ensureSchema() {
     if (!schemaPromise) schemaPromise = pool.query(`
@@ -94,6 +94,8 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
         if (!existing.rows.length) return res.status(409).json({ok:false,error:'Protocolo já utilizado.'});
       } else {
         await notify(data.id);
+        // Optional V4 clinician notification, never include patient identity or symptoms.
+        if(onNew)Promise.resolve().then(()=>onNew({id:data.id,especialidade:data.especialidade,modalidade:data.modalidade})).catch(()=>{});
       }
       return res.json({ok:true,id:data.id,status:'pendente'});
     } catch { console.warn('[SOLICITACOES] Falha ao registrar solicitação.'); return unavailable(res); }

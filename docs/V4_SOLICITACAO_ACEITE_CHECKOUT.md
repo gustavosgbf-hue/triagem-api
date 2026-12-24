@@ -1,0 +1,17 @@
+# V4 — solicitação → aceite → checkout → chat
+
+**Rascunho; não publicar isoladamente.** Prioridade: Psiquiatria por chat. Flag ESPECIALISTAS_V4_OFERTAS_LIBERADAS=1 somente depois de homologação conjunta de API, painel, web e app. A flag permanece desligada por padrão. Vídeo e upgrade continuam com seus próprios bloqueios.
+
+1. Cadastro do especialista: aprovação administrativa do CRM/RQE, contrato, credenciais e publicação V4; configurar disponibilidade e preço. Solicitações aparecem apenas a especialista ativo/publicado de Psiquiatria com RQE e não expõem nome/contato do paciente.
+2. Ao aceitar, escolher slot real da agenda, pelo menos 40 min à frente. A API usa o mesmo lock de agenda e verifica concorrência; cria uma reserva pendente em agendamentos_especialistas e vincula à solicitação. Preço/repasse são snapshot do V4 configurado. A oferta pode ser iniciada em até 15 min (ou antes da margem do horário).
+3. Admin recebe e-mail sem dados clínicos; se o contato original for e-mail, o paciente recebe link assinado. Se telefone, o admin copia o link no painel e envia ao contato previamente autorizado. Não usar WhatsApp de teste; automatização por WhatsApp depende de remetente real e modelo aprovado. O link não confirma atendimento nem cobra sozinho.
+4. A página de confirmação solicita e-mail e CPF. Em oferta por e-mail, o e-mail deve coincidir. Após escolha do método, mantém uma única reserva e uma única tentativa lógica. Stripe Checkout cartão ou PagBank Pix usam chaves de idempotência. O QR/link só é criado após ação do paciente. O webhook e a consulta junto ao provedor confirmam valor e pedido/sessão. O médico e o paciente somente recebem acesso ao chat após confirmação. Se gateway estiver incerto, o slot fica bloqueado e o admin vê 'Pagamento em conferência'; não liberar ou cobrar novamente sem verificar.
+5. Após pagamento, e-mails existentes confirmam horário a paciente, especialista e admin; conta guest criada se necessário, convite de senha enviado por e-mail. No portal paciente.html e em Consultas do app há acesso ao chat por ID do mesmo agendamento, com autorização por conta. A janela para mensagens novas é 15 min antes até 2 h depois, exceto quando consulta encerrada/cancelada. Histórico pode ser lido pelo próprio paciente.
+6. Repasse (exemplo 70% sobre R$119,90): R$83,93. Sem duplicar atendimento ou pagamento. Stripe agora grava o snapshot de repasse V4 assim como o Pix.
+
+## Homologação obrigatória antes de produção
+- Testar credencial real de teste, acesso de paciente existente e guest, email de oferta/confirmado, checkout em sandbox, confirmação de valor e webhook duplicado; simular disputa de slot e expiração. **Não usar paciente existente nem chaves live na homologação.**
+- Confirmar armazenamento de anexos privado: o preload assina URLs dos prefixos consultas/ e chat-esp/; validar que acesso direto público está bloqueado e somente titulares leem links. Se não for possível, não liberar o fluxo real.
+- Revisar tratamento de Pix vencido com a API do provedor. Falha ou ambiguidade permanece em conferência, sem liberar o slot. Sessão Stripe expirada e não paga pode ser cancelada quando provedor confirma. Sem estorno automático.
+- Testar web e Android/iOS físicos. Verificar repasse, histórico, chat bidirecional, envio/recebimento de PDF e atualização automática. App nativo não publicado por OTA.
+- Publicar API, painel e web de forma coordenada; só depois testar funcionalmente com flag e conta controlada. Confirmar CRM/RQE do especialista antes de ativar. Não ativar vídeo/upgrade.

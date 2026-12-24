@@ -1,5 +1,6 @@
 import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.js";
 import { registerSolicitacoesEspecialistas } from "./especialista-solicitacoes.js";
+import { registrarOfertasEspecialistas, migrarOfertas, ofertaReservaAtiva } from "./v4-solicitacao-ofertas.js";
 import fs from "fs";
 import { configurarModalidades, precificarModalidade, calcularUpgrade, calcularRepasse, tipoRelatorio } from "./v4-modalidades.js";
 import { permissoesPainelV4 } from "./painel-unificado-acesso.js";
@@ -324,7 +325,7 @@ async function confirmarStripeAgendamento(session) {
     const { rows: confirmados } = await pool.query(`UPDATE agendamentos_psicologia SET ${PSI_CONFIRMAR_SET_SQL}, pagamento_metodo='cartao' WHERE id=$1 AND pagamento_status='pendente' AND stripe_checkout_session_id=$3 RETURNING ${PSI_CONFIRMAR_RETURNING_SQL}`, [id, PSI_COMISSAO_PCT, session.id]);
     if (confirmados[0]) await notificarPsiConfirmado(confirmados[0]);
   } else {
-    const { rows: confirmados } = await pool.query(`UPDATE agendamentos_especialistas SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado', pagamento_metodo='cartao' WHERE id=$1 AND pagamento_status='pendente' AND stripe_checkout_session_id=$2 RETURNING id`, [id, session.id]);
+    const { rows: confirmados } = await pool.query(`UPDATE agendamentos_especialistas SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado', pagamento_metodo='cartao', v4_total_pago_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END, v4_repasse_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100)*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100)::int ELSE v4_repasse_centavos END, valor_repasse=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END WHERE id=$1 AND pagamento_status='pendente' AND stripe_checkout_session_id=$2 AND (v4_solicitacao_id IS NULL OR (v4_oferta_meio='cartao' AND status NOT IN ('cancelado','cancelada'))) RETURNING id`, [id, session.id]);
     if (confirmados[0]) await notificarAgendamentoEspecialistaConfirmado(id);
   }
   return true;
@@ -2453,6 +2454,7 @@ async function initDB() {
       valor_repasse           NUMERIC(10,2),
       criado_em               TIMESTAMP DEFAULT NOW()
     )`).catch(()=>{});
+    await migrarOfertas(pool);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_especialista ON agendamentos_especialistas(especialista_id)`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_pagbank ON agendamentos_especialistas(pagbank_order_id)`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_status ON agendamentos_especialistas(pagamento_status)`).catch(()=>{});
@@ -6267,6 +6269,7 @@ app.get('/api/paciente/agendamentos', authPaciente, async (req, res) => {
       `SELECT ae.id,
               ae.especialista_nome AS profissional_nome,
               ae.especialidade     AS tipo_consulta,
+              COALESCE(ae.modalidade,'video') AS modalidade,
               ae.horario_agendado,
               ae.valor_cobrado,
               ae.pagamento_status,
@@ -6727,7 +6730,7 @@ async function buscarConflitoAgenda(db, modulo, profissionalId, horarioIso, excl
         AND horario_agendado < ($2::timestamp + make_interval(mins => $3::int))
         AND ($4::int IS NULL OR id <> $4::int)
         AND status NOT IN ('cancelado','cancelada')
-        AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+        AND ${modulo === 'especialistas' ? ofertaReservaAtiva : "(pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')"}
       LIMIT 1`,
     [profissionalId, horarioIso, cfg.duracao, excluirId]
   );
@@ -6742,7 +6745,7 @@ async function listarOcupadosAgenda(modulo, profissionalId, inicioUtc, fimUtc) {
         AND horario_agendado > ($2::timestamp - make_interval(mins => $4::int))
         AND horario_agendado < ($3::timestamp + make_interval(mins => $4::int))
         AND status NOT IN ('cancelado','cancelada')
-        AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+        AND ${modulo === 'especialistas' ? ofertaReservaAtiva : "(pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')"}
       ORDER BY horario_agendado
       LIMIT ${AGENDA_MAX_OCUPADOS_CONSULTA}`,
     [profissionalId, inicioUtc.toISOString(), fimUtc.toISOString(), cfg.duracao]
@@ -6916,7 +6919,7 @@ async function confirmarEspPorPedidoPagBank(pedido) {
             v4_total_pago_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END,
             v4_repasse_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100) * COALESCE((v4_preco_config->>'repassePercentual')::numeric, 0)/100)::int ELSE v4_repasse_centavos END,
             valor_repasse = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado * COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END
-      WHERE pagbank_order_id = $1 AND pagamento_status = 'pendente'
+      WHERE pagbank_order_id = $1 AND pagamento_status = 'pendente' AND (v4_solicitacao_id IS NULL OR (v4_oferta_meio='pix' AND status NOT IN ('cancelado','cancelada')))
         AND (($2::bigint > 0 AND ROUND(valor_cobrado * 100) = $2::bigint) OR (v4_preco_config IS NULL AND $2::bigint = 0))
       RETURNING ${ret}`,
     [pedido.id, pedido.valorPagoCentavos || 0]
@@ -6930,7 +6933,7 @@ async function confirmarEspPorPedidoPagBank(pedido) {
             v4_repasse_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100) * COALESCE((v4_preco_config->>'repassePercentual')::numeric, 0)/100)::int ELSE v4_repasse_centavos END,
             valor_repasse = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado * COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END,
               pagbank_order_id = $3
-        WHERE id = $1 AND pagamento_status = 'pendente'
+        WHERE id = $1 AND pagamento_status = 'pendente' AND (v4_solicitacao_id IS NULL OR (v4_oferta_meio='pix' AND status NOT IN ('cancelado','cancelada') AND (pagbank_order_id IS NULL OR pagbank_order_id=$3)))
           AND (($2::bigint > 0 AND ROUND(valor_cobrado * 100) = $2::bigint) OR (v4_preco_config IS NULL AND $2::bigint = 0))
         RETURNING ${ret}`,
       [refId, pedido.valorPagoCentavos || 0, pedido.id]
@@ -7499,6 +7502,7 @@ app.post('/api/agendamentos/stripe/checkout-session', rlGeral, async (req,res) =
     const tabela = tipo === 'psicologia' ? 'agendamentos_psicologia' : 'agendamentos_especialistas';
     const {rows} = await pool.query(`SELECT id,valor_cobrado,paciente_email,pagamento_status,stripe_checkout_session_id FROM ${tabela} WHERE id=$1`,[id]);
     const ag=rows[0];
+    if(tipo==='especialista' && (await pool.query('SELECT v4_solicitacao_id FROM agendamentos_especialistas WHERE id=$1',[id])).rows[0]?.v4_solicitacao_id)return res.status(403).json({ok:false,error:'Use o link da oferta.'});
     const acesso=String(req.body?.acessoToken || '');
     let autorizado=false;
     try { autorizado=tokenAcessoValido(jwt.verify(acesso,JWT_SECRET),tipo==='psicologia'?'psicologia':'especialistas',id); } catch(_) {}
@@ -8429,7 +8433,7 @@ app.get('/api/especialistas/horarios-ocupados/:especialistaId', rlGeral, async (
       `SELECT horario_agendado FROM agendamentos_especialistas
         WHERE especialista_id = $1
           AND status NOT IN ('cancelado','cancelada')
-          AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+          AND ${ofertaReservaAtiva}
           AND horario_agendado >= NOW()
           AND horario_agendado <= NOW() + ($2 || ' days')::interval
         ORDER BY horario_agendado`,
@@ -8498,7 +8502,7 @@ async function mapaOcupadosEspecialistas(ids, inicioUtc, fimUtc) {
         AND horario_agendado > ($2::timestamp - make_interval(mins => $4::int))
         AND horario_agendado < ($3::timestamp + make_interval(mins => $4::int))
         AND status NOT IN ('cancelado','cancelada')
-        AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+        AND ${ofertaReservaAtiva}
       ORDER BY horario_agendado
       LIMIT 5000`,
     [lista, inicioUtc.toISOString(), fimUtc.toISOString(), ESP_DURACAO_MIN]
@@ -8516,7 +8520,7 @@ function removerOcupadosIso(isos, ocupados) {
   return removerOcupados(isos.map((i) => new Date(i)), ocupados, ESP_DURACAO_MIN).map((d) => d.toISOString());
 }
 
-registerSolicitacoesEspecialistas(app, {pool, checkAdmin}).ensureSchema()
+registerSolicitacoesEspecialistas(app, {pool, checkAdmin,onNew:notificarNovaSolicitacaoV4}).ensureSchema()
   .catch(() => console.warn("[SOLICITACOES] Schema indisponível; nova tentativa na próxima solicitação."));
 
 // ── ESPECIALISTAS: listar por especialidade ───────────────────────────────────
@@ -8828,6 +8832,7 @@ app.post('/api/especialistas/pagbank/order', rlGeral, async (req, res) => {
       [agendamentoId]
     );
     const ag = agRes.rows[0];
+    if(ag && (await pool.query('SELECT v4_solicitacao_id FROM agendamentos_especialistas WHERE id=$1',[agendamentoId])).rows[0]?.v4_solicitacao_id)return res.status(403).json({ok:false,error:'Use o link da oferta.'});
     if(ag?.modalidade==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
     const elegivel = agendamentoAceitaCobranca(ag);
     if (!elegivel.ok) return res.status(elegivel.status).json({ ok: false, error: elegivel.status === 409 && ag?.pagamento_status === 'confirmado' ? 'Já pago' : elegivel.error });
@@ -9053,6 +9058,61 @@ const authEspecialista = async (req, res, next) => {
     next();
   } catch(e) { return res.status(401).json({ ok: false, error: 'Token inválido' }); }
 };
+
+// V4 request-to-booking bridge: default OFF; only signed offers expose payment.
+const v4OfertasEnabled=()=>process.env.ESPECIALISTAS_V4_OFERTAS_LIBERADAS==='1';
+async function enviarAvisoOfertaV4({to,subject,html,key}){
+  if(!process.env.RESEND_API_KEY)return false;
+  const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+process.env.RESEND_API_KEY,'Idempotency-Key':key},body:JSON.stringify({from:'ConsultaJá24h <contato@consultaja24h.com.br>',to:[to],subject,html}),signal:AbortSignal.timeout(8000)});
+  return r.ok&&!!(await r.json()).id;
+}
+async function notificarNovaSolicitacaoV4({id,especialidade,modalidade}){
+  if(!v4OfertasEnabled()||especialidade!=='psiquiatria'||modalidade!=='chat')return;
+  const {rows}=await pool.query("SELECT id,email FROM especialistas WHERE LOWER(especialidade)='psiquiatria' AND ativo=true AND visivel=true AND COALESCE(rqe,'')<>'' AND COALESCE(email,'')<>''");
+  await Promise.allSettled(rows.map(m=>enviarAvisoOfertaV4({to:m.email,subject:'ConsultaJá24h | Nova solicitação de horário',html:'<p>Uma solicitação de atendimento está disponível. Acesse seu painel para conferir a preferência e oferecer um horário.</p><p><a href="https://painel.consultaja24h.com.br/">Abrir painel</a></p>',key:'solicitacao-v4-'+id+'-'+m.id})));
+}
+const gatewayOfertaV4={
+  ready:m=>m==='pix'?!!PAGBANK_TOKEN:stripeCartaoProntoProducao(),
+  async create(a){
+    const cents=Math.round(Number(a.valor_cobrado)*100);
+    const key='CJ24V4Oferta'+a.id;
+    if(a.v4_oferta_meio==='pix'){
+      const exp=new Date(+new Date(a.v4_oferta_checkout_ate)-3*3600000).toISOString().replace('Z','-03:00');
+      const body={reference_id:'CJ-ESP-'+a.id+'-'+String(+new Date(a.v4_oferta_checkout_ate)),customer:{name:a.paciente_nome,email:a.paciente_email,tax_id:a.paciente_cpf},items:[{name:'Consulta online',quantity:1,unit_amount:cents}],qr_codes:[{amount:{value:cents},expiration_date:exp}],notification_urls:[(process.env.API_URL||'https://triagem-api.onrender.com')+'/api/especialistas/pagbank/webhook']};
+      // Same body and key across retries. No healthcare specialty in payment item name.
+      const r=await fetch(PAGBANK_URL+'/orders',{method:'POST',headers:{Authorization:'Bearer '+PAGBANK_TOKEN,'Content-Type':'application/json',accept:'application/json','x-idempotency-key':key},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+      const d=await r.json();if(!r.ok||!d.id||!d.qr_codes?.[0]?.text)throw Error('Gateway indisponível');
+      return {id:d.id,code:d.qr_codes[0].text};
+    }
+    const dest='https://consultaja24h.com.br/especialistas/confirmar/';
+    const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price_data:{currency:'brl',product_data:{name:'Consulta online'},unit_amount:cents},quantity:1}],customer_email:a.paciente_email,success_url:dest+'?retorno=1',cancel_url:dest+'?retorno=1',expires_at:Math.floor(+new Date(a.v4_oferta_checkout_ate)/1000),metadata:{origem:'especialista_agendamento',agendamento_id:String(a.id)}},{idempotencyKey:key});
+    if(!session.url||!session.id)throw Error('Gateway indisponível');return{id:session.id,code:session.url};
+  },
+  async status(a){
+    if(a.v4_oferta_meio==='cartao'&&a.stripe_checkout_session_id&&stripe){
+      const session=await stripe.checkout.sessions.retrieve(a.stripe_checkout_session_id);
+      if(session.id!==a.stripe_checkout_session_id)return null;
+      return {paid:session.payment_status==='paid',expired:session.status==='expired'&&session.payment_status==='unpaid',session};
+    }
+    if(a.v4_oferta_meio==='pix'&&a.pagbank_order_id&&PAGBANK_TOKEN){
+      const pedido=await consultarPedidoPagBank(a.pagbank_order_id);
+      if(pedido?.pago)return{paid:true,pedido};
+      // Do not treat an expired local timer as evidence of an unpaid Pix.
+      // Uncertain orders remain reserved and are surfaced for admin reconciliation.
+      return null;
+    }
+    return null;
+  }
+};
+async function confirmarOfertaV4(a,r){
+  if(r.session)return confirmarStripeAgendamento(r.session);
+  if(r.pedido){const ag=await confirmarEspPorPedidoPagBank(r.pedido);if(ag)await notificarAgendamentoEspecialistaConfirmado(ag.id);}
+}
+const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret:JWT_SECRET,reservarSlotAtomico,
+  slots:m=>normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:especialistaRecorrenteSemanal(m)}),
+  conflito:buscarConflitoAgenda,config:v4ConfigEspecialista,preco:precificarModalidade,
+  sendMail:enviarAvisoOfertaV4,gateway:gatewayOfertaV4,confirmar:confirmarOfertaV4,enabled:v4OfertasEnabled});
+setInterval(()=>v4Ofertas.reconciliar().catch(()=>{}),60000).unref();
 
 // V4: login único com permissões calculadas no servidor, sem acessar filas pelo token especialista.
 // A identidade unificada é o e-mail validado + credencial da tabela correspondente.
@@ -9489,7 +9549,8 @@ app.delete('/api/especialistas/agendamento/:id/cancelar', authPaciente, async (r
     if (!rows[0]) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado' });
     if (rows[0].pagamento_status === 'confirmado')
       return res.status(400).json({ ok: false, error: 'Sessão já paga não pode ser cancelada aqui.' });
-    await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1`, [agId]);
+    const cancelado=await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1 AND NOT (v4_solicitacao_id IS NOT NULL AND v4_oferta_meio IS NOT NULL AND pagamento_status='pendente')`, [agId]);
+    if(!cancelado.rowCount)return res.status(409).json({ok:false,error:'Pagamento em conferência. Entre em contato com o suporte.'});
     
     const ag = rows[0];
     const horarioFmt = new Date(ag.horario_agendado).toLocaleString('pt-BR',{timeZone:'America/Fortaleza',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -9528,7 +9589,8 @@ app.delete('/api/especialista/agendamento/:id/cancelar', authEspecialista, async
       [agId, req.especialistaId]
     );
     if (!rows[0]) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado' });
-    await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1`, [agId]);
+    const cancelado=await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1 AND NOT (v4_solicitacao_id IS NOT NULL AND v4_oferta_meio IS NOT NULL AND pagamento_status='pendente')`, [agId]);
+    if(!cancelado.rowCount)return res.status(409).json({ok:false,error:'Pagamento em conferência. Entre em contato com o suporte.'});
     
     const ag = rows[0];
     const horarioFmt = new Date(ag.horario_agendado).toLocaleString('pt-BR',{timeZone:'America/Fortaleza',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -9541,7 +9603,7 @@ app.delete('/api/especialista/agendamento/:id/cancelar', authEspecialista, async
 // ── CONSULTA: buscar dados ────────────────────────────────────────────────────
 async function buscarConsultaConfirmadaPaciente(agId, pacienteId) {
   const agEsp = await pool.query(
-    `SELECT id, 'especialista' AS agendamento_type
+    `SELECT id, 'especialista' AS agendamento_type, v4_solicitacao_id,status,horario_agendado
        FROM agendamentos_especialistas
       WHERE id = $1 AND paciente_id = $2 AND pagamento_status = 'confirmado'
       LIMIT 1`,
@@ -9604,6 +9666,8 @@ app.get('/api/consulta/:agendamentoId', authPaciente, async (req, res) => {
   } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
 
+function chatOfertaLiberado(a){if(!a?.v4_solicitacao_id)return true;const min=(Date.now()-new Date(a.horario_agendado).getTime())/60000;return min>=-15&&min<=120&&!['encerrada','encerrado','cancelada','cancelado'].includes(a.status);}
+
 // ── CONSULTA: enviar mensagem ────────────────────────────────────────────────
 app.post('/api/consulta/:agendamentoId/mensagem', authPaciente, async (req, res) => {
   try {
@@ -9613,6 +9677,7 @@ app.post('/api/consulta/:agendamentoId/mensagem', authPaciente, async (req, res)
     if (!texto?.trim()) return res.status(400).json({ ok: false, error: 'Mensagem obrigatória' });
     const consulta = await buscarConsultaConfirmadaPaciente(agId, req.pacienteId);
     if (!consulta) return res.status(404).json({ ok: false, error: 'Consulta não encontrada ou não confirmada' });
+    if(!chatOfertaLiberado(consulta))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
     
     await pool.query(
       `INSERT INTO consulta_mensagens (agendamento_id, autor, texto, agendamento_type)
@@ -9633,6 +9698,7 @@ app.post('/api/consulta/:agendamentoId/upload', authPaciente, uploadConsulta, as
     if (!req.file) return res.status(400).json({ ok: false, error: 'Nenhum arquivo enviado' });
     const consulta = await buscarConsultaConfirmadaPaciente(agId, req.pacienteId);
     if (!consulta) return res.status(404).json({ ok: false, error: 'Consulta não encontrada ou não confirmada' });
+    if(!chatOfertaLiberado(consulta))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
     
     const ext = req.file.originalname.split('.').pop().toLowerCase();
     const allowed = ['jpg','jpeg','png','gif','pdf'];
@@ -9684,6 +9750,7 @@ app.post('/api/especialistas/efi/cartao/cobrar', rlGeral, async (req, res) => {
       [agendamentoId]
     );
     const ag = agRes.rows[0];
+    if(ag && (await pool.query('SELECT v4_solicitacao_id FROM agendamentos_especialistas WHERE id=$1',[agendamentoId])).rows[0]?.v4_solicitacao_id)return res.status(403).json({ok:false,error:'Use o link da oferta.'});
     if(ag?.modalidade==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
     const elegivel = agendamentoAceitaCobranca(ag);
     if (!elegivel.ok) return res.status(elegivel.status).json({ ok: false, error: elegivel.status === 409 && ag?.pagamento_status === 'confirmado' ? 'Já pago' : elegivel.error });
@@ -13794,12 +13861,13 @@ app.post('/api/especialista/chat/:consultaId', authEspecialista, async (req, res
     if (!texto?.trim()) return res.status(400).json({ ok: false, error: 'Texto obrigatório' });
     // Verifica pertencimento
     const { rows: check } = await pool.query(
-      `SELECT id FROM agendamentos_especialistas
+      `SELECT id,v4_solicitacao_id,status,horario_agendado FROM agendamentos_especialistas
         WHERE id = $1 AND especialista_id = $2 AND pagamento_status = 'confirmado'
         LIMIT 1`,
       [consultaId, req.especialistaId]
     );
     if (!check.length) return res.status(403).json({ ok: false, error: 'Acesso negado' });
+    if(!chatOfertaLiberado(check[0]))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
     const { rows } = await pool.query(
       `INSERT INTO consulta_mensagens (agendamento_id, autor, texto, agendamento_type)
        VALUES ($1, 'especialista', $2, 'especialista')
@@ -13819,12 +13887,13 @@ app.post('/api/especialista/chat/:consultaId/upload', authEspecialista, uploadCh
     if (!req.file) return res.status(400).json({ ok: false, error: 'Nenhum arquivo enviado' });
     // Verifica pertencimento
     const { rows: check } = await pool.query(
-      `SELECT id FROM agendamentos_especialistas
+      `SELECT id,v4_solicitacao_id,status,horario_agendado FROM agendamentos_especialistas
         WHERE id = $1 AND especialista_id = $2 AND pagamento_status = 'confirmado'
         LIMIT 1`,
       [consultaId, req.especialistaId]
     );
     if (!check.length) return res.status(403).json({ ok: false, error: 'Acesso negado' });
+    if(!chatOfertaLiberado(check[0]))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
     const ext = req.file.originalname.split('.').pop().toLowerCase();
     const allowed = ['jpg','jpeg','png','gif','pdf'];
     if (!allowed.includes(ext)) return res.status(400).json({ ok: false, error: 'Tipo de arquivo não permitido' });
