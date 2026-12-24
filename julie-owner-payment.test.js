@@ -107,3 +107,27 @@ test('PagBank validation diagnostic records only allowlisted parameter names, ne
  const gateway=makeOwnerGateways({pagbankToken:'fixture',customer:cust,fetcher:async()=>({ok:false,status:400,json:async()=>({error_messages:[{code:'40002',parameter_name:'customer.email',description:'private data'},{code:'40002',parameter_name:'secret@example.com'}]})})});
  await assert.rejects(()=>gateway.create(row),/pagbank_http_400_40002_40002_field_customer_email$/);
 });
+
+test('owner can switch renewal PIX to card, retains both references and warns on duplicate', {skip:!process.env.JULIE_LOCAL_TEST_DB}, async()=>{
+ const url=new URL(process.env.JULIE_LOCAL_TEST_DB);assert.equal(url.hostname,'127.0.0.1');assert.equal(url.pathname,'/julie_owner_fixture');
+ const pool=new pg.Pool({connectionString:url.toString()});const phone='5511999990003';let creates=[],notices=[],paid=new Set();
+ try{
+ const gate={ready:()=>true,pixConfigured:()=>true,create:async r=>{creates.push(r);return r.method==='pix'?{providerId:'ORDE_switch_fixture',code:'fixture_switch_pix',expiresAt:new Date(Date.now()+1800000)}:{providerId:'cs_live_switch_fixture',url:'https://checkout.stripe.com/c/pay/switch-fixture',expiresAt:new Date(Date.now()+1800000)}},check:async row=>paid.has(row.method)?'paid':'pending'};
+ const pilot=makeOwnerPaymentPilot({pool,enabled:true,owner:phone,gateways:gate,qrLink:id=>'https://example.com/'+id,notify:async(p,msg)=>notices.push(msg)});
+ const run=(x,id='switch-event-'+x)=>pilot.handle(phone,x,id,true);
+ await run('teste julie real');
+ const consent=await run('julie_real_choose_renovacao_pix');
+ const first=await run(consent.interactive.action.buttons[0].reply.id,'switch-pix-confirm');
+ assert.match(first.reply,/59,90/);assert.match(first.reply,/TROCAR PARA CARTÃO/);
+ const sw=await run('trocar para cartão');assert.match(sw.reply,/Não pague os dois/);
+ const card=await run(sw.interactive.action.buttons[0].reply.id,'switch-card-confirm');
+ assert.match(card.reply,/checkout.stripe.com/);assert.match(card.reply,/59,90/);
+ assert.equal(creates.length,2);assert.equal(creates[1].switch_from,creates[0].id);
+ assert.equal(creates[0].kind,'renovacao');assert.equal(creates[1].amount,5990);
+ const again=await run(sw.interactive.action.buttons[0].reply.id,'switch-card-confirm');assert.match(again.reply,/checkout.stripe.com/);assert.equal(creates.length,2);
+ paid.add('cartao');await pool.query("UPDATE julie_owner_payments SET checked_at=now()-interval '2 minutes' WHERE owner_phone=$1",[phone]);await pilot.tick();await pilot.tick();
+ assert.equal(notices.length,1);assert.equal(await pilot.qr(creates[0].id),null);assert.match((await run('teste julie real')).reply,/confirmado pelo gateway/);
+ paid.add('pix');await pool.query("UPDATE julie_owner_payments SET checked_at=now()-interval '2 minutes' WHERE owner_phone=$1",[phone]);await pilot.tick();await pilot.tick();
+ assert.equal(notices.length,2);assert.match(notices[1],/duplicado/);
+ }finally{await pool.end()}
+});
