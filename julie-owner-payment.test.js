@@ -82,3 +82,23 @@ test('real isolated PostgreSQL flow: one provider order, persisted QR, actual ga
   assert.equal(creates,2);
  }finally{await pool.end()}
 });
+test('recovers same uncertain order, never creates another database row, accepts natural payer input', {skip:!process.env.JULIE_LOCAL_TEST_DB}, async()=>{
+ const url=new URL(process.env.JULIE_LOCAL_TEST_DB);
+ assert.ok(url.hostname==='127.0.0.1'&&url.pathname==='/julie_owner_fixture');
+ const pool=new pg.Pool({connectionString:url.toString()});
+ const recoveryOwner='5511999990002';let attempted=[];
+ try{
+ const gate={ready:(m,p)=>p?.tax_id==='52998224725',pixConfigured:()=>true,create:async r=>{attempted.push(r.id);if(attempted.length===1)throw Error('pagbank_http_400_40001');return {providerId:'ORDE_recovered',code:'fixture_recovered',expiresAt:new Date(Date.now()+1800000)}},check:async()=> 'pending'};
+ const pilot=makeOwnerPaymentPilot({pool,enabled:true,owner:recoveryOwner,gateways:gate,qrLink:id=>'https://example.com/'+id,notify:async()=>{}});
+ const run=(x,id='evt-'+x)=>pilot.handle(recoveryOwner,x,id,true);
+ await run('teste julie real');await run('julie_real_choose_consulta_pix');
+ const c=await run('Nome: Teste Local\nCPF: 52998224725\nEmail: teste@example.com');
+ assert.match(c.reply,/Gerar cobrança REAL/);
+ assert.match((await run(c.interactive.action.buttons[0].reply.id,'first-recovery')).reply,/pagbank_http_400_40001/);
+ assert.match((await run('repetir pix real')).reply,/mesma tentativa/);
+ const c2=await run('Teste Local | 52998224725 | teste@example.com');
+ const p=await run(c2.interactive.action.buttons[0].reply.id,'second-recovery');
+ assert.match(p.reply,/fixture_recovered/);assert.equal(attempted.length,2);assert.equal(attempted[0],attempted[1]);
+ assert.equal(Number((await pool.query('SELECT count(*) FROM julie_owner_payments WHERE owner_phone=$1',[recoveryOwner])).rows[0].count),1);
+ }finally{await pool.end()}
+});
