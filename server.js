@@ -23,6 +23,7 @@ import { createJuliePublicReception } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
 import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.js";
+import { renderJuliePixCard } from "./julie-pix-card.js";
 import { parsePilotFlowResponse } from "./julie-native-flow.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
@@ -15350,9 +15351,10 @@ app.get("/api/julie/owner-payment/qr/:token", async (req,res)=>{
   try{
     const t=jwt.verify(req.params.token,JWT_SECRET,{algorithms:["HS256"]});
     if(t.scope!=="julie_owner_real_qr")return res.sendStatus(404);
-    const code=await julieOwnerPayment.qr(t.id);
-    if(!code)return res.sendStatus(404);
-    return res.type("png").send(await QRCode.toBuffer(code,{type:"png",margin:2,width:420,errorCorrectionLevel:"M"}));
+    const details=await julieOwnerPayment.qrDetails(t.id);
+    if(!details)return res.sendStatus(404);
+    // The card only renders the existing PIX; no gateway call or new order.
+    try{return res.type("png").send(renderJuliePixCard(details));}catch{return res.type("png").send(await QRCode.toBuffer(details.code,{type:"png",margin:4,width:520,errorCorrectionLevel:"M"}));}
   }catch{return res.sendStatus(404);}
 });
 if(julieOwnerRealEnabled)setInterval(()=>julieOwnerPayment.tick().catch(()=>console.warn("[JULIE_OWNER] reconciliation unavailable")),60000).unref();
