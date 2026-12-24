@@ -71,8 +71,8 @@ export function makeOwnerGateways({stripe,stripeLive=false,pagbankToken,customer
     return {providerId:order.id,code:qr.text,expiresAt};
    }
    if(!stripeReady())throw Error('stripe_not_ready');
-   const expiresAt=new Date(clock()+31*60000);
-   const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price_data:{currency:'brl',product_data:{name:'Teste financeiro Julie — '+row.kind},unit_amount:amount},quantity:1}],success_url:returnUrl,cancel_url:returnUrl,expires_at:Math.floor(expiresAt.getTime()/1000),metadata:{origem:'julie_owner_pilot',pilot_id:row.id}}, {idempotencyKey:ref});
+   const expiresAt=new Date((row.created_at?new Date(row.created_at).getTime():clock())+60*60000);
+   const session=await stripe.checkout.sessions.create({mode:'payment',allowed_payment_method_types:['card'],line_items:[{price_data:{currency:'brl',product_data:{name:'Teste financeiro Julie — '+row.kind},unit_amount:amount},quantity:1}],success_url:returnUrl,cancel_url:returnUrl,expires_at:Math.floor(expiresAt.getTime()/1000),metadata:{origem:'julie_owner_pilot',pilot_id:row.id}}, {idempotencyKey:ref});
    if(!session.livemode||!safeID.test(session.id||'')||session.currency!=='brl'||session.amount_total!==amount||session.metadata?.pilot_id!==row.id||!/^https:\/\/checkout\.stripe\.com\//.test(session.url||''))throw Error('stripe_invalid_response');
    return {providerId:session.id,url:session.url,expiresAt};
   },
@@ -217,7 +217,9 @@ export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify
    const row=(await pool.query("UPDATE julie_owner_payments SET provider_id=$2,checkout_url=$3,pix_code=$4,expires_at=$5,payer_first_name=$6,status='pending' WHERE id=$1 AND status='creating' RETURNING *",[r.row.id,p.providerId,p.url||null,p.code||null,p.expiresAt,pixDisplayName(payer?.name)||null])).rows[0];
    return describe(row);
   }catch(e){
-    const raw=String(e?.message||'');const diagnostic=/^(pagbank_http_[0-9]{3}(?:_[A-Za-z0-9_]{1,120})?|pix_invalid_response_[01]{4}|stripe_invalid_response|pix_not_ready|stripe_not_ready)$/.test(raw)?raw:'gateway_unknown';
+    const stripeParam=['payment_method_types','allowed_payment_method_types','expires_at','success_url','cancel_url','mode','line_items'].includes(e?.param)?e.param:'unknown';
+    const stripeType=['StripeInvalidRequestError','StripeIdempotencyError','StripePermissionError','StripeAuthenticationError','StripeAPIError','StripeConnectionError','StripeRateLimitError'].includes(e?.type)?e.type:null;
+    const raw=String(e?.message||'');const diagnostic=stripeType&&r.row.method==='cartao'?'stripe_'+stripeType+'_'+stripeParam:/^(pagbank_http_[0-9]{3}(?:_[A-Za-z0-9_]{1,120})?|pix_invalid_response_[01]{4}|stripe_invalid_response|pix_not_ready|stripe_not_ready)$/.test(raw)?raw:'gateway_unknown';
     console.warn('[JULIE_OWNER_PAYMENT] creation failed',{method:r.row.method,diagnostic});
     await pool.query("UPDATE julie_owner_payments SET status='uncertain',last_error=$2 WHERE id=$1 AND status='creating'",[r.row.id,diagnostic]).catch(()=>{});
     return {reply:uncertain+' Código: '+diagnostic};

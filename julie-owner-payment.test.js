@@ -33,7 +33,7 @@ test('Stripe checkout requires live mode and isolated metadata, no patient routi
  const gate=makeOwnerGateways({stripe,stripeLive:true,returnUrl:'https://example.com/pilot'});
  assert.equal(gate.ready('cartao'),true);
  const p=await gate.create(r);assert.equal(p.url,session.url);
- assert.equal(args[0].metadata.atendimento_id,undefined);assert.equal(args[0].metadata.pilot_id,ref);
+ assert.deepEqual(args[0].allowed_payment_method_types,['card']);assert.equal(args[0].payment_method_types,undefined);assert.equal(args[0].metadata.atendimento_id,undefined);assert.equal(args[0].metadata.pilot_id,ref);
  assert.equal(await gate.check(r),'pending');
  session={...session,status:'complete',payment_status:'paid'};assert.equal(await gate.check(r),'paid');
  session={...session,amount_total:1};await assert.rejects(()=>gate.check(r),/wrong_session/);
