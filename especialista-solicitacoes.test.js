@@ -18,13 +18,13 @@ async function fixture({failure=false,dbFailure=false}={}) {
     if(sql.startsWith('CREATE')||sql.includes('CREATE TABLE')) return {rows:[]};
     if(sql.includes('INSERT INTO')) {
       if(rows.has(args[0])) return {rows:[]};
-      const [id,especialidade,modalidade,nome,contato,preferencia]=args;
-      const row={id,especialidade,modalidade,nome,contato,preferencia,status:'pendente',notificacao_status:'pendente'};
+      const [id,especialidade,modalidade,nome,contato,preferencia,especialista_id]=args;
+      const row={id,especialidade,modalidade,nome,contato,preferencia,especialista_id,status:'pendente',notificacao_status:'pendente'};
       rows.set(id,row); return {rows:[{id}]};
     }
     if(sql.includes('SELECT id FROM')) {
       const [id,...values]=args; const r=rows.get(id);
-      return {rows:r && values.every((v,i)=>v===r[['especialidade','modalidade','nome','contato','preferencia'][i]])?[{id}]:[]};
+      return {rows:r && values.every((v,i)=>v===r[['especialidade','modalidade','nome','contato','preferencia','especialista_id'][i]])?[{id}]:[]};
     }
     if(sql.includes('SET notificacao_status')) { rows.get(args[0]).notificacao_status=args[1]; return {rows:[]}; }
     if(sql.includes('WHERE status <>')) return {rows:[...rows.values()].filter(r=>r.status!=='encerrada')};
@@ -32,7 +32,7 @@ async function fixture({failure=false,dbFailure=false}={}) {
     throw Error('unexpected SQL');
   }};
   const app=express(); app.use(express.json());
-  registerSolicitacoesEspecialistas(app,{pool,checkAdmin:(req,res,next)=>req.get('x-admin-password')==='test'?next():res.sendStatus(403),env:{RESEND_API_KEY:'mock'},fetchImpl:async (url,opt)=>{
+  registerSolicitacoesEspecialistas(app,{pool,validarDestino:async d=>d.especialista_id===7&&d.especialidade==='psiquiatria'&&d.modalidade==='chat',checkAdmin:(req,res,next)=>req.get('x-admin-password')==='test'?next():res.sendStatus(403),env:{RESEND_API_KEY:'mock'},fetchImpl:async (url,opt)=>{
     sent.push(JSON.parse(opt.body)); return {ok:!failure,json:async()=>({id:'email-test'})};
   }});
   const server=app.listen(0,'127.0.0.1');
@@ -83,4 +83,15 @@ test('gynaecology request uses the same no-payment flow and private admin alert'
     assert.equal(f.sent.length,1);
     assert.ok(!JSON.stringify(f.sent[0]).includes('ginecologia'));
   } finally {f.close();}
+});
+
+test('dedicated doctor is validated, included in idempotent retries and cannot silently change',async()=>{
+ const f=await fixture();try{
+  assert.equal((await f.post({...body,especialista_id:8})).status,409);
+  assert.equal((await f.post({...body,especialista_id:7,modalidade:'video'})).status,409);
+  assert.equal((await f.post({...body,especialista_id:7})).status,200);
+  assert.equal(f.rows.get(id).especialista_id,7);
+  assert.equal((await f.post({...body,especialista_id:7})).status,200);
+  assert.equal((await f.post(body)).status,409);assert.equal(f.sent.length,1);
+ }finally{f.close();}
 });

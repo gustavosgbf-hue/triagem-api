@@ -1,4 +1,5 @@
-import { registrarAgendaRealV4 } from './v4-agenda-real.js';
+import { registrarCatalogoV4, validarDestinoV4 } from './v4-catalogo.js';
+import { registrarAgendaRealV4, filtrarBloqueiosV4, preferenciasV4 } from './v4-agenda-real.js';
 import { criarGatewayOfertaV4 } from './v4-gateway-ofertas.js';
 import { migrarAnexosV4, inserirAnexoV4, anexosV4Assinados, registrarAnexosV4 } from './v4-anexos-privados.js';
 import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.js";
@@ -8528,7 +8529,7 @@ function removerOcupadosIso(isos, ocupados) {
   return removerOcupados(isos.map((i) => new Date(i)), ocupados, ESP_DURACAO_MIN).map((d) => d.toISOString());
 }
 
-registerSolicitacoesEspecialistas(app, {pool, checkAdmin,onNew:notificarNovaSolicitacaoV4}).ensureSchema()
+registerSolicitacoesEspecialistas(app, {pool, checkAdmin,onNew:notificarNovaSolicitacaoV4,validarDestino:data=>validarDestinoV4(pool,data,{enabled:catalogoV4Habilitado,config:v4ConfigEspecialista})}).ensureSchema()
   .catch(() => console.warn("[SOLICITACOES] Schema indisponível; nova tentativa na próxima solicitação."));
 
 // ── ESPECIALISTAS: listar por especialidade ───────────────────────────────────
@@ -8541,7 +8542,7 @@ app.get('/api/especialistas/:especialidade', rlGeral, async (req, res) => {
 const { rows } = await pool.query(
       `SELECT id, nome_exibicao, especialidade, crm, rqe, uf, valor_consulta, foto_url, bio, disponibilidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em
           FROM especialistas
-         WHERE LOWER(especialidade) = LOWER($1) AND ativo = true AND (visivel = true OR visivel IS NULL)
+         WHERE LOWER(especialidade) = LOWER($1) AND ativo = true AND (visivel = true OR visivel IS NULL) AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NULL
          ORDER BY id ASC`,
       [req.params.especialidade]
     );
@@ -8577,7 +8578,7 @@ app.get('/api/especialistas/:especialistaId/horarios', rlGeral, async (req, res)
     const espId = parseInt(req.params.especialistaId, 10);
     if (!espId) return res.status(400).json({ ok: false, error: 'ID inválido' });
     const { rows } = await pool.query(
-      `SELECT disponibilidade, especialidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em FROM especialistas WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL)`,
+      `SELECT disponibilidade, especialidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em FROM especialistas WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL) AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NULL`,
       [espId]
     );
     if (!rows.length) return res.status(404).json({ ok: false, error: 'Especialista não encontrado' });
@@ -8602,7 +8603,7 @@ app.get('/api/especialistas/slots/:especialistaId', rlGeral, async (req, res) =>
     if (!janela.ok) return res.status(400).json({ ok: false, error: janela.error });
     const { rows } = await pool.query(
       `SELECT id, especialidade, disponibilidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em FROM especialistas
-        WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL) LIMIT 1`,
+        WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL) AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NULL LIMIT 1`,
       [espId]
     );
     if (!rows.length) return res.status(404).json({ ok: false, error: 'Especialista não encontrado' });
@@ -8760,14 +8761,14 @@ app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
     const espIdNum = idProfissional(especialistaId);
     if (!espIdNum) return res.status(400).json({ ok: false, error: 'Especialista inválido' });
     const espRes = await pool.query(
-      `SELECT id, nome_exibicao, especialidade, valor_consulta, ativo, disponibilidade, (to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em
+      `SELECT id, nome_exibicao, especialidade, valor_consulta, ativo, visivel, disponibilidade, (to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em
          FROM especialistas WHERE id = $1 LIMIT 1`,
       [espIdNum]
     );
     if (espRes.rowCount === 0) {
       return res.status(404).json({ ok: false, error: 'Especialista não encontrado. Verifique o ID no HTML.' });
     }
-    if (!espRes.rows[0].ativo || especialidadeEmBreve(espRes.rows[0].especialidade)) {
+    if (!espRes.rows[0].ativo || espRes.rows[0].visivel===false || especialidadeEmBreve(espRes.rows[0].especialidade)) {
       return res.status(400).json({ ok: false, error: 'Especialista temporariamente indisponível.' });
     }
     const esp = espRes.rows[0];
@@ -9071,10 +9072,10 @@ async function enviarAvisoOfertaV4({to,subject,html,key}){
   const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+process.env.RESEND_API_KEY,'Idempotency-Key':key},body:JSON.stringify({from:'ConsultaJá24h <contato@consultaja24h.com.br>',to:[to],subject,html}),signal:AbortSignal.timeout(8000)});
   return r.ok&&!!(await r.json()).id;
 }
-async function notificarNovaSolicitacaoV4({id,especialidade,modalidade}){
+async function notificarNovaSolicitacaoV4({id,especialidade,modalidade,especialista_id}){
   if(!v4OfertasEnabled()||!especialidadeOfertaV4(especialidade)||modalidade!=='chat')return;
-  const {rows}=await pool.query("SELECT id,email,especialidade FROM especialistas WHERE ativo=true AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL AND senha_hash IS NOT NULL AND COALESCE(rqe,'')<>'' AND COALESCE(email,'')<>''");
-  await Promise.allSettled(rows.filter(m=>especialidadeOfertaV4(m.especialidade)===especialidadeOfertaV4(especialidade)).map(m=>enviarAvisoOfertaV4({to:m.email,subject:'ConsultaJá24h | Nova solicitação de horário',html:'<p>Uma solicitação de atendimento está disponível. Acesse seu painel para conferir a preferência e oferecer um horário.</p><p><a href="https://painel.consultaja24h.com.br/">Abrir painel</a></p>',key:'solicitacao-v4-'+id+'-'+m.id})));
+  const {rows}=await pool.query("SELECT id,email,especialidade,v4_config,visivel FROM especialistas WHERE ativo=true AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL AND senha_hash IS NOT NULL AND COALESCE(rqe,'')<>'' AND COALESCE(email,'')<>''");
+  await Promise.allSettled(rows.filter(m=>preferenciasV4(m.v4_config).email&&(!especialista_id||(Number(m.id)===Number(especialista_id)&&m.visivel===true))&&especialidadeOfertaV4(m.especialidade)===especialidadeOfertaV4(especialidade)).map(m=>enviarAvisoOfertaV4({to:m.email,subject:'ConsultaJá24h | Nova solicitação de horário',html:'<p>Uma solicitação de atendimento está disponível. Acesse seu painel para conferir a preferência e oferecer um horário.</p><p><a href="https://painel.consultaja24h.com.br/">Abrir painel</a></p>',key:'solicitacao-v4-'+id+'-'+m.id})));
 }
 const gatewayOfertaV4=criarGatewayOfertaV4({stripe,stripeReady:()=>process.env.ESPECIALISTAS_V4_CARTAO_LIBERADO==='1'&&stripeCartaoProntoProducao(),pagbankToken:PAGBANK_TOKEN,pixReady:()=>process.env.ESPECIALISTAS_V4_PIX_LIBERADO==='1',pagbankUrl:PAGBANK_URL,consultarPedido:consultarPedidoPagBank,apiUrl:process.env.API_URL||'https://triagem-api.onrender.com',siteUrl:process.env.SITE_URL||'https://consultaja24h.com.br'});
 
@@ -9083,13 +9084,15 @@ async function confirmarOfertaV4(a,r){
   if(r.pedido){const ag=await confirmarEspPorPedidoPagBank(r.pedido);if(ag)await notificarAgendamentoEspecialistaConfirmado(ag.id);}
 }
 const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret:JWT_SECRET,reservarSlotAtomico,
-  slots:m=>normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:false}),
+  slots:m=>filtrarBloqueiosV4(normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:false}),m.v4_config),
   ocupados:async(m,ini,fim)=>listarOcupadosAgenda('especialistas',m.id,ini,fim),
   duracaoMin:ESP_DURACAO_MIN,
   conflito:buscarConflitoAgenda,config:v4ConfigEspecialista,preco:precificarModalidade,
   sendMail:enviarAvisoOfertaV4,gateway:gatewayOfertaV4,confirmar:confirmarOfertaV4,enabled:v4OfertasEnabled});
 setInterval(()=>v4Ofertas.reconciliar().catch(()=>{}),60000).unref();
-registrarAgendaRealV4(app,{pool,authEspecialista,enabled:v4OfertasEnabled});
+function catalogoV4Habilitado(){return v4OfertasEnabled()&&['pix','cartao'].some(m=>gatewayOfertaV4.ready(m));}
+registrarCatalogoV4(app,{pool,enabled:catalogoV4Habilitado,config:v4ConfigEspecialista,limiter:rlGeral});
+registrarAgendaRealV4(app,{pool,authEspecialista,enabled:v4OfertasEnabled,emailDisponivel:()=>!!process.env.RESEND_API_KEY});
 
 // V4: login único com permissões calculadas no servidor, sem acessar filas pelo token especialista.
 // A identidade unificada é o e-mail validado + credencial da tabela correspondente.
@@ -9433,6 +9436,8 @@ app.patch('/api/especialista/perfil', authEspecialista, async (req, res) => {
 app.patch('/api/especialista/disponibilidade', authEspecialista, async (req, res) => {
   try {
     const { disponibilidade } = req.body || {};
+    const verified=(await pool.query("SELECT (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL AS v4 FROM especialistas WHERE id=$1",[req.especialistaId])).rows[0]?.v4;
+    if(verified)return res.status(409).json({ok:false,error:'Use a agenda V4 para alterar horários.'});
     if (!Array.isArray(disponibilidade)) {
       return res.status(400).json({ ok: false, error: 'Disponibilidade inválida' });
     }

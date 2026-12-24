@@ -25,18 +25,86 @@ export function alterarAgendaAtual(raw,body,agora=Date.now()){
   }else return bad('Ação inválida.');
   return normalizarDisponibilidadeParaSalvar([...set.values()]);
 }
-export function registrarAgendaRealV4(app,{pool,authEspecialista,enabled}){
- const gate=(req,res,next)=>enabled()?next():res.status(404).json({ok:false,error:'Agenda indisponível.'});
+// Blocks are separate from availability: reopening a day restores its authored slots.
+export function diasBloqueadosV4(config,agora=Date.now()){
+ const raw=config?.agenda_dias_bloqueados;
+ if(!Array.isArray(raw))return [];
+ return [...new Set(raw.slice(0,91).filter(x=>typeof x==='string'&&dayRx.test(x)).filter(x=>{
+  const t=Date.parse(x+'T00:00:00-03:00');
+  return Number.isFinite(t)&&dataBR(t)===x&&t+D>agora&&t<=agora+90*D;
+ }))].sort();
+}
+export function filtrarBloqueiosV4(slots,config,agora=Date.now()){
+ const days=new Set(diasBloqueadosV4(config,agora));
+ return slots.filter(s=>{const t=+new Date(s?.iso??s);return Number.isFinite(t)&&!days.has(dataBR(t));});
+}
+export function alterarAgendaComBloqueios(raw,config,body,agora=Date.now()){
+ const days=new Set(diasBloqueadosV4(config,agora));
+ const a=body?.acao;
+ if(['bloquear_dia','desbloquear_dia','fechar_dia'].includes(a)){
+  const d=body?.data,t=typeof d==='string'&&dayRx.test(d)?Date.parse(d+'T00:00:00-03:00'):NaN;
+  if(!Number.isFinite(t)||dataBR(t)!==d||t+D<=agora||t>agora+90*D)return bad('Data fora da agenda.');
+  if(a==='desbloquear_dia')days.delete(d);else days.add(d);
+  if(days.size>91)return bad('Limite de bloqueios atingido.');
+  const r=normalizarDisponibilidadeParaSalvar(raw||[]);
+  return r.ok?{...r,dias_bloqueados:[...days].sort()}:r;
+ }
+ if(a==='adicionar'&&Array.isArray(body.horarios)&&body.horarios.some(x=>Number.isFinite(+new Date(x))&&days.has(dataBR(+new Date(x)))))return bad('Desbloqueie o dia antes de adicionar horários.');
+ if(a==='repetir_dia'&&typeof body.data==='string'&&dayRx.test(body.data)){
+  const t=Date.parse(body.data+'T00:00:00-03:00');
+  if(Number.isFinite(t)&&days.has(dataBR(t+7*D)))return bad('Desbloqueie o destino antes de repetir.');
+ }
+ const r=alterarAgendaAtual(raw,body,agora);
+ return r.ok?{...r,dias_bloqueados:[...days].sort()}:r;
+}
+export function preferenciasV4(config){
+ const p=config?.notificacoes_v4||{};
+ return {email:p.email!==false,whatsapp:p.whatsapp===true,push:p.push===true};
+}
+export function registrarAgendaRealV4(app,{pool,authEspecialista,enabled,emailDisponivel=()=>true}){
+ const gate=(req,res,next)=>{res.set('Cache-Control','no-store');return enabled()?next():res.status(404).json({ok:false,error:'Agenda indisponível.'});};
+ const readMed=(db,id,lock=false)=>db.query("SELECT disponibilidade,v4_config,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS verificado FROM especialistas WHERE id=$1 AND ativo=true"+(lock?' FOR UPDATE':''),[id]);
+ app.get('/api/especialista/v4/agenda',gate,authEspecialista,async(req,res)=>{
+  try{
+   const {rows}=await readMed(pool,req.especialistaId);
+   if(!rows[0]?.verificado)return res.status(403).json({ok:false,error:'Credenciamento V4 necessário.'});
+   const r=normalizarDisponibilidadeParaSalvar(rows[0].disponibilidade||[]);
+   if(!r.ok)return res.status(409).json(r);
+   res.json({ok:true,disponibilidade:r.slots,dias_bloqueados:diasBloqueadosV4(rows[0].v4_config)});
+  }catch{res.status(503).json({ok:false,error:'Agenda indisponível.'});}
+ });
+ const canais={email:true,whatsapp:false,push:false};
+ const disponibilidadeCanais=()=>({...canais,email:!!emailDisponivel()});
+ app.get('/api/especialista/v4/notificacoes',gate,authEspecialista,async(req,res)=>{
+  try{
+   const {rows}=await readMed(pool,req.especialistaId);
+   if(!rows[0]?.verificado)return res.status(403).json({ok:false,error:'Credenciamento V4 necessário.'});
+   res.json({ok:true,preferencias:preferenciasV4(rows[0].v4_config),disponiveis:disponibilidadeCanais()});
+  }catch{res.status(503).json({ok:false,error:'Preferências indisponíveis.'});}
+ });
+ app.patch('/api/especialista/v4/notificacoes',gate,authEspecialista,async(req,res)=>{
+  const b=req.body;
+  if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).length===0||Object.keys(b).some(k=>!Object.hasOwn(canais,k)||typeof b[k]!=='boolean'))return res.status(400).json({ok:false,error:'Preferências inválidas.'});
+  let db;
+  try{
+   db=await pool.connect();await db.query('BEGIN');
+   const {rows}=await readMed(db,req.especialistaId,true);
+   if(!rows[0]?.verificado){await db.query('ROLLBACK');return res.status(403).json({ok:false,error:'Credenciamento V4 necessário.'});}
+   const preferencias={...preferenciasV4(rows[0].v4_config),...b};
+   await db.query("UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2",[JSON.stringify({notificacoes_v4:preferencias}),req.especialistaId]);
+   await db.query('COMMIT');res.json({ok:true,preferencias,disponiveis:disponibilidadeCanais()});
+  }catch{if(db)await db.query('ROLLBACK').catch(()=>{});res.status(503).json({ok:false,error:'Não foi possível salvar.'});}finally{db?.release();}
+ });
  app.patch('/api/especialista/v4/agenda',gate,authEspecialista,async(req,res)=>{
   let db;
   try{
    db=await pool.connect();await db.query('BEGIN');
-   const {rows}=await db.query("SELECT disponibilidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS verificado FROM especialistas WHERE id=$1 AND ativo=true FOR UPDATE",[req.especialistaId]);
+   const {rows}=await readMed(db,req.especialistaId,true);
    if(!rows[0]?.verificado){await db.query('ROLLBACK');return res.status(403).json({ok:false,error:'Credenciamento V4 necessário.'});}
-   const r=alterarAgendaAtual(rows[0].disponibilidade,req.body);
+   const r=alterarAgendaComBloqueios(rows[0].disponibilidade,rows[0].v4_config,req.body);
    if(!r.ok){await db.query('ROLLBACK');return res.status(400).json(r);}
-   await db.query('UPDATE especialistas SET disponibilidade=$1::jsonb WHERE id=$2',[JSON.stringify(r.slots),req.especialistaId]);await db.query('COMMIT');
-   res.json({ok:true,disponibilidade:r.slots});
+   await db.query("UPDATE especialistas SET disponibilidade=$1::jsonb,v4_config=COALESCE(v4_config,'{}'::jsonb)||$3::jsonb WHERE id=$2",[JSON.stringify(r.slots),req.especialistaId,JSON.stringify({agenda_dias_bloqueados:r.dias_bloqueados})]);await db.query('COMMIT');
+   res.json({ok:true,disponibilidade:r.slots,dias_bloqueados:r.dias_bloqueados});
   }catch(e){if(db)await db.query('ROLLBACK').catch(()=>{});res.status(503).json({ok:false,error:'Não foi possível atualizar a agenda.'});}finally{db?.release();}
  });
  app.get('/api/especialista/v4/ganhos',gate,authEspecialista,async(req,res)=>{

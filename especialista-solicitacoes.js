@@ -5,8 +5,8 @@ const SPECIALTIES = new Set(['endocrinologia', 'psiquiatria', 'ginecologia']);
 const MODALITIES = new Set(['chat', 'video']);
 const PREFERENCES = new Set(['manha', 'tarde', 'noite', 'qualquer']);
 const STATUSES = new Set(['pendente', 'em_contato', 'encerrada']);
-const FIELDS = ['especialidade', 'modalidade', 'nome', 'contato', 'preferencia', 'consentimento', 'request_id'];
-const COLUMNS = 'id,especialidade,modalidade,nome,contato,preferencia,status,created_at,updated_at,notificacao_status';
+const FIELDS = ['especialidade', 'modalidade', 'nome', 'contato', 'preferencia', 'consentimento', 'request_id', 'especialista_id'];
+const COLUMNS = 'id,especialista_id,especialidade,modalidade,nome,contato,preferencia,status,created_at,updated_at,notificacao_status';
 
 export function validateRequest(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
@@ -15,6 +15,7 @@ export function validateRequest(body) {
       !PREFERENCES.has(body.preferencia) || body.consentimento !== true ||
       typeof body.request_id !== 'string' || !UUID.test(body.request_id) ||
       typeof body.nome !== 'string' || typeof body.contato !== 'string') return null;
+  if (body.especialista_id!==undefined && (!Number.isSafeInteger(body.especialista_id)||body.especialista_id<1||body.especialista_id>2147483647)) return null;
   const nome = body.nome.trim().replace(/ +/g, ' ');
   if (nome.length < 2 || nome.length > 120 || /[\x00-\x1f\x7f<>]/.test(nome) ||
       !/^[\p{L}\p{M} .'-]+$/u.test(nome) || !/\p{L}/u.test(nome)) return null;
@@ -29,10 +30,10 @@ export function validateRequest(body) {
     if (!/^[1-9][0-9][2-9][0-9]{7,8}$/.test(digits)) return null;
     contato = '+55' + digits;
   } else return null;
-  return {id: body.request_id.toLowerCase(), especialidade:body.especialidade, modalidade:body.modalidade, nome, contato, preferencia:body.preferencia};
+  return {id: body.request_id.toLowerCase(), especialista_id:body.especialista_id??null, especialidade:body.especialidade, modalidade:body.modalidade, nome, contato, preferencia:body.preferencia};
 }
 
-export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchImpl = globalThis.fetch, env = process.env, limiter, onNew} = {}) {
+export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchImpl = globalThis.fetch, env = process.env, limiter, onNew, validarDestino=async()=>false} = {}) {
   let schemaPromise;
   function ensureSchema() {
     if (!schemaPromise) schemaPromise = pool.query(`
@@ -71,6 +72,8 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
           END IF;
         END IF;
       END $migration$;
+      ALTER TABLE solicitacoes_especialistas ADD COLUMN IF NOT EXISTS especialista_id INTEGER;
+      CREATE INDEX IF NOT EXISTS idx_solicitacoes_especialista_destino ON solicitacoes_especialistas(especialidade,especialista_id,created_at) WHERE status<>'encerrada';
     `).catch(err => { schemaPromise = null; throw err; });
     return schemaPromise;
   }
@@ -106,18 +109,19 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
     if (!data) return invalid(res);
     try {
       await ensureSchema();
-      const vals = [data.id,data.especialidade,data.modalidade,data.nome,data.contato,data.preferencia];
+      const vals = [data.id,data.especialidade,data.modalidade,data.nome,data.contato,data.preferencia,data.especialista_id];
+      if(data.especialista_id!==null&&!await validarDestino(data))return res.status(409).json({ok:false,code:'ESPECIALISTA_INDISPONIVEL',error:'Este especialista não está disponível para novas solicitações.'});
       const result = await pool.query(`INSERT INTO solicitacoes_especialistas
-        (id,especialidade,modalidade,nome,contato,preferencia,consentimento)
-        VALUES ($1,$2,$3,$4,$5,$6,true) ON CONFLICT(id) DO NOTHING RETURNING id`, vals);
+        (id,especialidade,modalidade,nome,contato,preferencia,consentimento,especialista_id)
+        VALUES ($1,$2,$3,$4,$5,$6,true,$7) ON CONFLICT(id) DO NOTHING RETURNING id`, vals);
       if (!result.rows.length) {
         const existing = await pool.query(`SELECT id FROM solicitacoes_especialistas
-          WHERE id=$1 AND especialidade=$2 AND modalidade=$3 AND nome=$4 AND contato=$5 AND preferencia=$6`, vals);
+          WHERE id=$1 AND especialidade=$2 AND modalidade=$3 AND nome=$4 AND contato=$5 AND preferencia=$6 AND especialista_id IS NOT DISTINCT FROM $7::integer`, vals);
         if (!existing.rows.length) return res.status(409).json({ok:false,error:'Protocolo já utilizado.'});
       } else {
         await notify(data.id);
         // Optional V4 clinician notification, never include patient identity or symptoms.
-        if(onNew)Promise.resolve().then(()=>onNew({id:data.id,especialidade:data.especialidade,modalidade:data.modalidade})).catch(()=>{});
+        if(onNew)Promise.resolve().then(()=>onNew({id:data.id,especialidade:data.especialidade,modalidade:data.modalidade,especialista_id:data.especialista_id})).catch(()=>{});
       }
       return res.json({ok:true,id:data.id,status:'pendente'});
     } catch { console.warn('[SOLICITACOES] Falha ao registrar solicitação.'); return unavailable(res); }
