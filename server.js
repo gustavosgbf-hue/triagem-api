@@ -1,7 +1,7 @@
 import { previewAssistenteAgenda, montarInterpretadorAgenda } from './v4-assistente-agenda.js';
 import { registrarSandboxAdminV4 } from './v4-admin-sandbox.js';
 import { registrarCatalogoV4, validarDestinoV4 } from './v4-catalogo.js';
-import { registrarAgendaRealV4, filtrarBloqueiosV4, preferenciasV4 } from './v4-agenda-real.js';
+import { registrarAgendaRealV4, filtrarBloqueiosV4, preferenciasV4, avisarConfirmacaoMedicoV4 } from './v4-agenda-real.js';
 import { criarGatewayOfertaV4 } from './v4-gateway-ofertas.js';
 import { migrarAnexosV4, inserirAnexoV4, anexosV4Assinados, registrarAnexosV4 } from './v4-anexos-privados.js';
 import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.js";
@@ -8712,8 +8712,8 @@ async function notificarAgendamentoEspecialistaConfirmado(agendamentoId) {
   if (!id) return;
   const { rows } = await pool.query(
     `SELECT ae.id, ae.paciente_nome, ae.paciente_email, ae.especialista_nome,
-            ae.especialidade, ae.horario_agendado, ae.modalidade,
-            e.email AS especialista_email
+            ae.especialidade, ae.horario_agendado, ae.modalidade, ae.v4_solicitacao_id,
+            e.email AS especialista_email, e.v4_config AS especialista_config
        FROM agendamentos_especialistas ae
        LEFT JOIN especialistas e ON e.id = ae.especialista_id
       WHERE ae.id = $1 LIMIT 1`,
@@ -8741,7 +8741,7 @@ async function notificarAgendamentoEspecialistaConfirmado(agendamentoId) {
       modalidade: ag.modalidade || 'video',
       linkConsulta: linkPaciente
     }),
-    enviarEmailConfirmacaoEspecialista({
+    ag.v4_solicitacao_id ? avisarConfirmacaoMedicoV4(ag,enviarAvisoOfertaV4) : enviarEmailConfirmacaoEspecialista({
       especialista: ag.especialista_nome,
       especialidade: ag.especialidade,
       paciente: ag.paciente_nome,

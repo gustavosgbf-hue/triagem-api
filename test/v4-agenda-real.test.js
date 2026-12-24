@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {alterarAgendaAtual,alterarAgendaComBloqueios,filtrarBloqueiosV4,preferenciasV4} from '../v4-agenda-real.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {alterarAgendaAtual,alterarAgendaComBloqueios,filtrarBloqueiosV4,preferenciasV4,avisarConfirmacaoMedicoV4} from '../v4-agenda-real.js';
 test('explicit weekly copy is idempotent and never expands beyond one destination day',()=>{
  const agora=Date.parse('2026-12-24T08:00:00-03:00');
  const original=['2026-12-25T09:00:00-03:00','2026-12-25T10:00:00-03:00'];
@@ -44,4 +44,13 @@ test('blocked date retains authored appointments, repeated blocks cannot grow JS
  assert.equal(alterarAgendaComBloqueios(slots,cfg,{acao:'adicionar',horarios:slots},now).ok,false);
  r=alterarAgendaComBloqueios(slots,cfg,{acao:'desbloquear_dia',data:'2026-12-25'},now);
  assert.equal(filtrarBloqueiosV4(r.slots,{agenda_dias_bloqueados:r.dias_bloqueados},now).length,1);
+});
+
+test('V4 doctor confirmation respects email preference and does not expose patient identity',async()=>{
+ const messages=[],send=async o=>{messages.push(o);return true;};
+ const a={id:42,especialista_email:'doctor@example.invalid',paciente_nome:'Pessoa Fictícia',horario_agendado:'2026-12-25T15:00:00-03:00',modalidade:'chat',especialista_config:{notificacoes_v4:{email:false}}};
+ assert.equal(await avisarConfirmacaoMedicoV4(a,send),false);
+ assert.equal(messages.length,0);
+ assert.equal(await avisarConfirmacaoMedicoV4({...a,especialista_config:{}},send),true);
+ assert.equal(messages.length,1);assert(!JSON.stringify(messages[0]).includes('Pessoa Fictícia'));assert.equal(messages[0].key,'confirmacao-v4-medico-42');
 });

@@ -61,6 +61,14 @@ export function preferenciasV4(config){
  const p=config?.notificacoes_v4||{};
  return {email:p.email!==false,whatsapp:p.whatsapp===true,push:p.push===true};
 }
+// Optional clinician notifications honor account preferences; patient/admin confirmation is independent.
+export async function avisarConfirmacaoMedicoV4(ag,sendMail){
+ if(!preferenciasV4(ag.especialista_config).email||!ag.especialista_email)return false;
+ const t=new Date(ag.horario_agendado);if(!Number.isFinite(+t))return false;
+ const hora=t.toLocaleString('pt-BR',{timeZone:'America/Fortaleza',dateStyle:'short',timeStyle:'short'});
+ const modo=ag.modalidade==='video'?'Videochamada + chat':'Chat';
+ return sendMail({to:ag.especialista_email,subject:'ConsultaJá24h | Consulta confirmada',html:'<p>Uma consulta foi confirmada.</p><p><strong>'+hora+' (Brasília) · '+modo+'</strong></p><p>Confira os detalhes no <a href="https://painel.consultaja24h.com.br/">painel médico</a>.</p>',key:'confirmacao-v4-medico-'+ag.id});
+}
 export function registrarAgendaRealV4(app,{pool,authEspecialista,enabled,emailDisponivel=()=>true,previewAssistente,limiteAssistente=(_req,_res,next)=>next()}){
  const gate=(req,res,next)=>{res.set('Cache-Control','no-store');return enabled()?next():res.status(404).json({ok:false,error:'Agenda indisponível.'});};
  const readMed=(db,id,lock=false)=>db.query("SELECT disponibilidade,v4_config,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS verificado FROM especialistas WHERE id=$1 AND ativo=true"+(lock?' FOR UPDATE':''),[id]);
