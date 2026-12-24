@@ -14268,6 +14268,8 @@ app.post("/api/renovacao/stripe/checkout-session", rlGeral, async (req, res) => 
       console.error("[RENOVACAO-STRIPE] Preço de renovação divergente da configuração", { atendimentoId });
       return res.status(503).json({ ok: false, error: "Configuração do preço em manutenção" });
     }
+    // O app usa o formulário de cartão nativo da Stripe (mesmo das consultas); o site, o checkout embutido.
+    const uiMode = req.body?.app === true ? "elements" : "embedded_page";
     const oldId = String(at.stripe_checkout_session_id || "").trim();
     if (oldId) {
       try {
@@ -14277,7 +14279,7 @@ app.post("/api/renovacao/stripe/checkout-session", rlGeral, async (req, res) => 
           await confirmarRenovacaoPorId(atendimentoId, "stripe_checkout_recovered");
           return res.status(409).json({ ok: false, already_paid: true, error: "Pagamento já confirmado" });
         }
-        if (previous.status === "open" && previous.amount_total === expectedAmount && previous.client_secret && previous.metadata?.origem === "renovacao_receita") {
+        if (previous.status === "open" && previous.ui_mode === uiMode && previous.amount_total === expectedAmount && previous.client_secret && previous.metadata?.origem === "renovacao_receita") {
           return res.json({ ok: true, sessionId: previous.id, clientSecret: previous.client_secret });
         }
       } catch (err) {
@@ -14285,10 +14287,10 @@ app.post("/api/renovacao/stripe/checkout-session", rlGeral, async (req, res) => 
       }
     }
     const session = await stripe.checkout.sessions.create({
-      ui_mode: "embedded_page", mode: "payment",
+      ui_mode: uiMode, mode: "payment",
       line_items: [{ price_data: { currency: "brl", product_data: { name: "Avaliação de renovação de receita — ConsultaJá24h" }, unit_amount: expectedAmount }, quantity: 1 }],
       ...(at.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(at.email) ? { customer_email: at.email } : {}),
-      redirect_on_completion: "if_required",
+      ...(uiMode === "embedded_page" ? { redirect_on_completion: "if_required" } : {}),
       return_url: `https://consultaja24h.com.br/renovacao-de-receita/?stripe_return=1&session_id={CHECKOUT_SESSION_ID}`,
       metadata: { atendimento_id: String(atendimentoId), origem: "renovacao_receita" },
       payment_intent_data: { metadata: { atendimento_id: String(atendimentoId), origem: "renovacao_receita" } },
