@@ -3,8 +3,14 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import express from 'express';
 import pg from 'pg';
-import {registrarOfertasEspecialistas,migrarOfertas,ofertaReservaAtiva,estadoOferta} from '../v4-solicitacao-ofertas.js';
+import {registrarOfertasEspecialistas,migrarOfertas,ofertaReservaAtiva,estadoOferta,especialidadeOfertaV4} from '../v4-solicitacao-ofertas.js';
 const conn=process.env.V4_OFERTAS_TEST_DB;
+test('eligibility maps only supported verified specialties',()=>{
+ assert.equal(especialidadeOfertaV4('Ginecologia e Obstetrícia'),'ginecologia');
+ assert.equal(especialidadeOfertaV4('Endocrinologia e Metabologia'),'endocrinologia');
+ assert.equal(especialidadeOfertaV4('Psiquiatria'),'psiquiatria');
+ assert.equal(especialidadeOfertaV4('Clínica Médica'),null);
+});
 test('estado da oferta: expiração jamais equivale a confirmação ou libera pagamento incerto',()=>{
   const a={status:'pendente',pagamento_status:'pendente',v4_oferta_expira_em:new Date(1000),v4_oferta_checkout_ate:new Date(2000)};
   assert.equal(estadoOferta(a,500),'ofertada');assert.equal(estadoOferta(a,1001),'expirada');
@@ -14,14 +20,16 @@ test('estado da oferta: expiração jamais equivale a confirmação ou libera pa
 test('PostgreSQL isolado: aceite, entrega, reserva concorrente, Pix, Stripe e vínculo', {skip:!conn}, async t=>{
  const pool=new pg.Pool({connectionString:conn});
  const slot=new Date(Date.now()+3*3600000).toISOString(), slot2=new Date(Date.now()+4*3600000).toISOString();
- const reqId=randomUUID(), phoneId=randomUUID(), otherId=randomUUID();
+ const reqId=randomUUID(), phoneId=randomUUID(), otherId=randomUUID(), gynId=randomUUID();
  let sent=[],calls=[],paid=new Set(),enabled=true,server;
  try {
  await pool.query("CREATE TABLE especialistas(id serial primary key,nome_exibicao text,especialidade text,crm text,rqe text,uf text,ativo boolean,visivel boolean,disponibilidade jsonb,v4_config jsonb,v4_rqe_verificado_em timestamptz,senha_hash text);CREATE TABLE solicitacoes_especialistas(id uuid primary key,nome text,contato text,especialidade text,modalidade text,preferencia text,status text default 'pendente',created_at timestamptz default now());CREATE TABLE pacientes(id serial primary key,nome text,email text unique,senha_hash text,cpf text,tel text);CREATE TABLE agendamentos_especialistas(id serial primary key,especialista_id integer,especialista_nome text,especialidade text,paciente_nome text,paciente_email text,paciente_tel text,paciente_cpf text,horario_agendado timestamp,valor_cobrado numeric(10,2),modalidade text,v4_preco_config jsonb,pagamento_status text default 'pendente',status text default 'pendente',pagamento_metodo text,paciente_id integer,criado_em timestamp default now(),pagbank_order_id text,stripe_checkout_session_id text)");
  await migrarOfertas(pool);
  await pool.query("INSERT INTO especialistas(nome_exibicao,especialidade,crm,rqe,uf,ativo,visivel,disponibilidade,v4_config) VALUES ('Teste médico','Psiquiatria','123','456','MA',true,true,$1,$2),('Não autorizado','Psiquiatria','456','','MA',true,true,$1,$2)",[JSON.stringify([slot,slot2]),JSON.stringify({chatCentavos:11990,videoCentavos:19990,repassePercentual:70})]);
  await pool.query("UPDATE especialistas SET visivel=false,v4_rqe_verificado_em=NOW(),senha_hash='ficticio' WHERE id=1");
+ await pool.query("INSERT INTO especialistas(nome_exibicao,especialidade,crm,rqe,uf,ativo,visivel,disponibilidade,v4_config,v4_rqe_verificado_em,senha_hash) VALUES ('Teste GO','Ginecologia e Obstetrícia','789','789','SP',true,false,$1,$2,NOW(),'ficticio')",[JSON.stringify([slot,slot2]),JSON.stringify({chatCentavos:11990,videoCentavos:19990,repassePercentual:70})]);
  await pool.query("INSERT INTO solicitacoes_especialistas (id,nome,contato,especialidade,modalidade,preferencia) VALUES ($1,'Pessoa fictícia','teste@example.invalid','psiquiatria','chat','noite'),($2,'Outra fictícia','+5598999999999','psiquiatria','chat','noite'),($3,'Terceira fictícia','outra@example.invalid','psiquiatria','chat','noite')",[reqId,phoneId,otherId]);
+ await pool.query("INSERT INTO solicitacoes_especialistas(id,nome,contato,especialidade,modalidade,preferencia) VALUES($1,'Outra pessoa','go@example.invalid','ginecologia','chat','tarde')",[gynId]);
  const conflict=async(db,m,id,h,exclude=null)=>{assert.equal(m,'especialistas');const {rows}=await db.query("SELECT id FROM agendamentos_especialistas WHERE especialista_id=$1 AND horario_agendado BETWEEN ($2::timestamp-interval '29 minutes') AND ($2::timestamp+interval '29 minutes') AND ($3::int IS NULL OR id<>$3) AND status NOT IN ('cancelado','cancelada') AND "+ofertaReservaAtiva,[id,h,exclude]);return rows[0];};
  const reserve=async(m,id,h,fn)=>{const db=await pool.connect();try{await db.query('BEGIN');await db.query('SELECT pg_advisory_xact_lock(72402,$1::int)',[id]);if(await conflict(db,m,id,h)){await db.query('ROLLBACK');return{conflito:true};}const row=await fn(db);await db.query('COMMIT');return{row};}catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}};
  const app=express();app.use(express.json());
@@ -34,6 +42,8 @@ test('PostgreSQL isolado: aceite, entrega, reserva concorrente, Pix, Stripe e v�
  assert.equal((await http(list)).status,401);assert.equal((await http(list,undefined,{'x-test-doc':'2'})).status,403);
  assert.equal((await http(adm)).status,403);
  const l=await http(list,undefined,doc);assert.equal(l.d.solicitacoes.length,3);assert.equal(l.d.slots.length,2);assert(!JSON.stringify(l.d).includes('example.invalid'));
+ const g=await http(list,undefined,{'x-test-doc':'3'});assert.equal(g.d.solicitacoes.length,1);assert.equal(g.d.solicitacoes[0].id,gynId);
+ assert.equal((await http(list+'/'+gynId+'/aceitar',{horario:slot},doc)).status,404);
  const offer=await http(list+'/'+reqId+'/aceitar',{horario:slot},doc);assert.equal(offer.status,200);assert.equal(sent.length,2);
  assert.equal((await http(list+'/'+otherId+'/aceitar',{horario:slot},doc)).status,409);
  const a=await http(adm,undefined,admin);const token=a.d.ofertas[0].link.split('#')[1];

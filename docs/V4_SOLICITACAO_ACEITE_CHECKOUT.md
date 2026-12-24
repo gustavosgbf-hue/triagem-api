@@ -15,3 +15,10 @@
 - Revisar tratamento de Pix vencido com a API do provedor. Falha ou ambiguidade permanece em conferência, sem liberar o slot. Sessão Stripe expirada e não paga pode ser cancelada quando provedor confirma. Sem estorno automático.
 - Testar web e Android/iOS físicos. Verificar repasse, histórico, chat bidirecional, envio/recebimento de PDF e atualização automática. App nativo não publicado por OTA.
 - Publicar API, painel e web de forma coordenada; só depois testar funcionalmente com flag e conta controlada. Confirmar CRM/RQE do especialista antes de ativar. Não ativar vídeo/upgrade.
+
+## Homologação 24/12/2026
+- Cartão: de modo isolado em Stripe Test, sessão real de teste criada por `criarGatewayOfertaV4` no valor de R$119,90, idempotência confirmada, pagamento com cartão de teste concluído e status `paid` verificado. A versão 2026-09-30.endive rejeitou `payment_method_types`; o checkout V4 usa versão 2025-04-30.basil fixada por chamada. Nenhuma chave de produção modificada; chave temporária restrita do sandbox encerrada.
+- Pix: testes de contrato, vencimento UTC-3, valor, idempotência e integração simulada aprovados. A conta Sandbox PagBank exige login no Portal do Desenvolvedor. Manter o Pix do V4 bloqueado independentemente do cartão até homologação no sandbox.
+- Anexos V4: armazenamento exclusivamente privado em PostgreSQL, links temporários assinados; validação por conteúdo e limite de 10MB. Sem URL pública R2; anexos e preços de fluxos legados não alterados.
+- Escopo inicial: solicitações de chat para Psiquiatria, Endocrinologia e Ginecologia, somente médico explicitamente verificado no V4 e com primeiro acesso, horários próprios. Vídeo e upgrade continuam bloqueados. Oferta nova só se houver meio de pagamento disponível.
+- Flags: ESPECIALISTAS_V4_ONBOARDING_LIBERADO, ESPECIALISTAS_V4_OFERTAS_LIBERADAS, ESPECIALISTAS_V4_CARTAO_LIBERADO, ESPECIALISTAS_V4_PIX_LIBERADO (off por padrão). A ativação de credenciamento habilita o botão admin, mas não cria perfis nem envia convites sozinha.

@@ -12,6 +12,13 @@ const safe=(x)=>String(x??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>'
 const fmt=d=>new Date(d).toLocaleString('pt-BR',{timeZone:'America/Fortaleza',dateStyle:'short',timeStyle:'short'});
 const price=a=>Math.round(Number(a.valor_cobrado)*100);
 const spec=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+export function especialidadeOfertaV4(value){
+  const s=spec(value);
+  if(s==='psiquiatria')return 'psiquiatria';
+  if(['endocrinologia','endocrinologia e metabologia'].includes(s))return 'endocrinologia';
+  if(['ginecologia','ginecologia e obstetricia'].includes(s))return 'ginecologia';
+  return null;
+}
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const validCPF=s=>{
   if(!/^\d{11}$/.test(s)||/^(\d)\1{10}$/.test(s))return false;
@@ -58,7 +65,7 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
   async function medico(db,id){
     const {rows}=await db.query("SELECT id,nome_exibicao,especialidade,crm,rqe,uf,ativo,visivel,disponibilidade,v4_config,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em,(senha_hash IS NOT NULL) AS credencial_criada FROM especialistas WHERE id=$1",[id]);
     const m=rows[0];
-    if(!m?.ativo||(m.visivel!==true&&!(m.v4_rqe_verificado_em&&m.credencial_criada))||spec(m.especialidade)!=='psiquiatria'||!String(m.rqe??'').trim())throw fail(403,'Especialista ainda não liberado para solicitações.');
+    if(!m?.ativo||!m.v4_rqe_verificado_em||!m.credencial_criada||!especialidadeOfertaV4(m.especialidade)||!String(m.rqe??'').trim())throw fail(403,'Especialista ainda não liberado para solicitações.');
     return m;
   }
   async function avisar(a){
@@ -80,11 +87,12 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     const range=slots(m).filter(x=>+new Date(x)>now()+40*MIN&&+new Date(x)<now()+7*24*HOUR).slice(0,50);
     const disponiveis=[];
     for(const s of range)if(!await conflito(pool,'especialistas',m.id,s))disponiveis.push(s);
-    const {rows}=await pool.query("SELECT s.id,s.preferencia,s.created_at FROM solicitacoes_especialistas s WHERE s.especialidade='psiquiatria' AND s.modalidade='chat' AND s.status<>'encerrada' AND NOT EXISTS (SELECT 1 FROM agendamentos_especialistas a WHERE a.v4_solicitacao_id=s.id AND a.status NOT IN ('cancelado','cancelada') AND (a.v4_oferta_expira_em>NOW() OR a.v4_oferta_meio IS NOT NULL OR a.pagamento_status='confirmado')) ORDER BY s.created_at LIMIT 100");
+    const {rows}=await pool.query("SELECT s.id,s.preferencia,s.created_at FROM solicitacoes_especialistas s WHERE s.especialidade=$1 AND s.modalidade='chat' AND s.status<>'encerrada' AND NOT EXISTS (SELECT 1 FROM agendamentos_especialistas a WHERE a.v4_solicitacao_id=s.id AND a.status NOT IN ('cancelado','cancelada') AND (a.v4_oferta_expira_em>NOW() OR a.v4_oferta_meio IS NOT NULL OR a.pagamento_status='confirmado')) ORDER BY s.created_at LIMIT 100",[especialidadeOfertaV4(m.especialidade)]);
     res.json({ok:true,solicitacoes:rows,slots:disponiveis,valor_centavos:preco(config(m),'chat')});
   }));
   app.post('/api/especialista/v4/solicitacoes/:id/aceitar',noStore,authEspecialista,wrap(async(req,res)=>{
     const id=req.params.id, horario=new Date(req.body?.horario);
+    if(!['pix','cartao'].some(m=>gateway.ready(m)))throw fail(503,'Pagamento temporariamente indisponível.');
     if(!uuid.test(id)||!Number.isFinite(+horario)||+horario<now()+40*MIN||+horario>now()+7*24*HOUR)throw fail(400,'Escolha um horário disponível com pelo menos 40 minutos de antecedência.');
     const m=await medico(pool,req.especialistaId);
     const resv=await reservarSlotAtomico('especialistas',m.id,horario.toISOString(),async db=>{
@@ -92,7 +100,7 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
       if(!slots(current).some(s=>+new Date(s)===+horario))throw fail(409,'Horário fora da sua disponibilidade.');
       const sr=await db.query("SELECT id,nome,contato,especialidade,modalidade,status FROM solicitacoes_especialistas WHERE id=$1 FOR UPDATE",[id]);
       const s=sr.rows[0];
-      if(!s||s.status==='encerrada'||s.modalidade!=='chat'||s.especialidade!=='psiquiatria')throw fail(404,'Solicitação indisponível.');
+      if(!s||s.status==='encerrada'||s.modalidade!=='chat'||s.especialidade!==especialidadeOfertaV4(current.especialidade))throw fail(404,'Solicitação indisponível.');
       await db.query("UPDATE agendamentos_especialistas SET status='cancelado' WHERE v4_solicitacao_id=$1 AND pagamento_status='pendente' AND v4_oferta_meio IS NULL AND v4_oferta_expira_em<=NOW() AND status NOT IN ('cancelado','cancelada')",[id]);
       const prev=await db.query("SELECT id FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1 AND status NOT IN ('cancelado','cancelada')",[id]);
       if(prev.rowCount)throw fail(409,'Outro horário já foi oferecido para esta solicitação.');
@@ -122,7 +130,7 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     }
     const atual=await read(pool,req.body.token);
     const estado=estadoOferta(atual,now());
-    res.json({ok:true,estado,profissional:atual.especialista_nome,horario:atual.horario_agendado,valor_centavos:price(atual),expira_em:atual.v4_oferta_expira_em,metodo:atual.v4_oferta_meio||null,codigo:estado==='aguardando_pagamento'?atual.v4_oferta_checkout_codigo:null});
+    res.json({ok:true,estado,profissional:atual.especialista_nome,horario:atual.horario_agendado,valor_centavos:price(atual),metodos_disponiveis:['pix','cartao'].filter(m=>gateway.ready(m)),expira_em:atual.v4_oferta_expira_em,metodo:atual.v4_oferta_meio||null,codigo:estado==='aguardando_pagamento'?atual.v4_oferta_checkout_codigo:null});
   }));
   app.post('/api/especialistas/v4/oferta/checkout',noStore,limit,wrap(async(req,res)=>{
     const {token,metodo}=req.body||{},email=String(req.body?.email||'').trim().toLowerCase(),cpf=String(req.body?.cpf||'').replace(/\D/g,'');
