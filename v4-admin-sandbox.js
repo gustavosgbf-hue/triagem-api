@@ -9,7 +9,7 @@ const canais=Object.freeze({email:false,whatsapp:false,push:false});
 const vazio=()=>({disponibilidade:[],dias_bloqueados:[],preferencias:{email:true,whatsapp:false,push:false}});
 const fail=(res,status,error)=>res.status(status).json({ok:false,error});
 const validPrefs=b=>b&&typeof b==='object'&&!Array.isArray(b)&&Object.keys(b).length>0&&Object.keys(b).every(k=>Object.hasOwn(canais,k)&&typeof b[k]==='boolean');
-export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled}){
+export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled,previewAssistente,limiteAssistente=(_req,_res,next)=>next()}){
  let ready;
  const schema=()=>ready ||= pool.query(
   "CREATE TABLE IF NOT EXISTS v4_admin_sandbox ("+
@@ -63,6 +63,14 @@ export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled}){
    });
    return res.status(out.ok?200:400).json(out);
   }catch{fail(res,503,'Não foi possível atualizar a agenda de teste.');}
+ });
+ app.post(ROOT+'/assistente',gate,limiteAssistente,async(req,res)=>{
+  try{
+   await schema();const row=await read(pool);
+   if(!previewAssistente)return fail(res,503,'Assistente indisponível.');
+   const r=await previewAssistente({body:req.body,slots:row.disponibilidade,config:{agenda_dias_bloqueados:row.dias_bloqueados}});
+   return res.status(r.ok?200:r.status||400).json(r);
+  }catch{return fail(res,503,'Assistente indisponível.');}
  });
  app.get(ROOT+'/notificacoes',gate,async(_req,res)=>{
   try{await schema();res.json(prefs(await read(pool)));}catch{fail(res,503,'Preferências de teste indisponíveis.');}

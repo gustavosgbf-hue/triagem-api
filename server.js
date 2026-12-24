@@ -1,3 +1,4 @@
+import { previewAssistenteAgenda, montarInterpretadorAgenda } from './v4-assistente-agenda.js';
 import { registrarSandboxAdminV4 } from './v4-admin-sandbox.js';
 import { registrarCatalogoV4, validarDestinoV4 } from './v4-catalogo.js';
 import { registrarAgendaRealV4, filtrarBloqueiosV4, preferenciasV4 } from './v4-agenda-real.js';
@@ -9162,8 +9163,11 @@ const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
 setInterval(()=>v4Ofertas.reconciliar().catch(()=>{}),60000).unref();
 function catalogoV4Habilitado(){return v4OfertasEnabled()&&['pix','cartao'].some(m=>gatewayOfertaV4.ready(m));}
 registrarCatalogoV4(app,{pool,enabled:catalogoV4Habilitado,config:v4ConfigEspecialista,limiter:rlGeral});
-registrarAgendaRealV4(app,{pool,authEspecialista,enabled:v4OfertasEnabled,emailDisponivel:()=>!!process.env.RESEND_API_KEY});
-registrarSandboxAdminV4(app,{pool,checkAdmin,enabled:v4OfertasEnabled});
+const interpretarAgendaV4=montarInterpretadorAgenda({apiKey:OPENAI_KEY});
+const previewAgendaV4=opts=>previewAssistenteAgenda({...opts,interpretar:interpretarAgendaV4});
+const limiteAssistenteAgendaV4=rateLimit({windowMs:60000,max:8,standardHeaders:true,legacyHeaders:false,message:{ok:false,error:'Aguarde antes de pedir outra interpretação.'}});
+registrarAgendaRealV4(app,{pool,authEspecialista,enabled:v4OfertasEnabled,emailDisponivel:()=>!!process.env.RESEND_API_KEY,previewAssistente:previewAgendaV4,limiteAssistente:limiteAssistenteAgendaV4});
+registrarSandboxAdminV4(app,{pool,checkAdmin,enabled:v4OfertasEnabled,previewAssistente:previewAgendaV4,limiteAssistente:limiteAssistenteAgendaV4});
 
 // V4: login único com permissões calculadas no servidor, sem acessar filas pelo token especialista.
 // A identidade unificada é o e-mail validado + credencial da tabela correspondente.

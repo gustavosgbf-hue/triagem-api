@@ -61,7 +61,7 @@ export function preferenciasV4(config){
  const p=config?.notificacoes_v4||{};
  return {email:p.email!==false,whatsapp:p.whatsapp===true,push:p.push===true};
 }
-export function registrarAgendaRealV4(app,{pool,authEspecialista,enabled,emailDisponivel=()=>true}){
+export function registrarAgendaRealV4(app,{pool,authEspecialista,enabled,emailDisponivel=()=>true,previewAssistente,limiteAssistente=(_req,_res,next)=>next()}){
  const gate=(req,res,next)=>{res.set('Cache-Control','no-store');return enabled()?next():res.status(404).json({ok:false,error:'Agenda indisponível.'});};
  const readMed=(db,id,lock=false)=>db.query("SELECT disponibilidade,v4_config,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS verificado FROM especialistas WHERE id=$1 AND ativo=true"+(lock?' FOR UPDATE':''),[id]);
  app.get('/api/especialista/v4/agenda',gate,authEspecialista,async(req,res)=>{
@@ -72,6 +72,15 @@ export function registrarAgendaRealV4(app,{pool,authEspecialista,enabled,emailDi
    if(!r.ok)return res.status(409).json(r);
    res.json({ok:true,disponibilidade:r.slots,dias_bloqueados:diasBloqueadosV4(rows[0].v4_config)});
   }catch{res.status(503).json({ok:false,error:'Agenda indisponível.'});}
+ });
+ app.post('/api/especialista/v4/agenda/assistente',gate,authEspecialista,limiteAssistente,async(req,res)=>{
+  try{
+   const {rows}=await readMed(pool,req.especialistaId);
+   if(!rows[0]?.verificado)return res.status(403).json({ok:false,error:'Credenciamento V4 necessário.'});
+   if(!previewAssistente)return res.status(503).json({ok:false,error:'Assistente indisponível.'});
+   const r=await previewAssistente({body:req.body,slots:rows[0].disponibilidade,config:rows[0].v4_config});
+   return res.status(r.ok?200:r.status||400).json(r);
+  }catch{return res.status(503).json({ok:false,error:'Assistente indisponível.'});}
  });
  const canais={email:true,whatsapp:false,push:false};
  const disponibilidadeCanais=()=>({...canais,email:!!emailDisponivel()});

@@ -1,8 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import express from 'express';import pg from 'pg';
 import {registrarSandboxAdminV4} from '../v4-admin-sandbox.js';
+import {previewAssistenteAgenda} from '../v4-assistente-agenda.js';
 import {registrarAgendaRealV4} from '../v4-agenda-real.js';
 const ROOT='/api/admin/especialistas/v4/sandbox';
-function fixtureApp(pool,enabled=()=>true){
+function fixtureApp(pool,enabled=()=>true,previewAssistente){
  const app=express();app.use(express.json());
  const checkAdmin=(req,res,next)=>{
   if(req.get('authorization')==='Bearer owner-token')req.adminMedico={email:'gustavosgbf@gmail.com'};
@@ -10,7 +11,7 @@ function fixtureApp(pool,enabled=()=>true){
   else if(req.get('authorization')!=='Bearer password-fallback')return res.sendStatus(403);
   next();
  };
- registrarSandboxAdminV4(app,{pool,checkAdmin,enabled});
+ registrarSandboxAdminV4(app,{pool,checkAdmin,enabled,previewAssistente});
  return app;
 }
 test('no public, other-doctor, password, or disabled sandbox access',async()=>{
@@ -33,12 +34,17 @@ test('isolated DB: same actual calendar engine for doctor and owner; sandbox can
   await pool.query("CREATE TABLE especialistas(id integer primary key,ativo boolean,disponibilidade jsonb,v4_config jsonb,v4_rqe_verificado_em timestamptz)");
   await pool.query("CREATE TABLE agendamentos_especialistas(id integer primary key)");
   await pool.query("INSERT INTO especialistas VALUES(1,true,'[]','{}',now())");
-  const app=fixtureApp(pool);registrarAgendaRealV4(app,{pool,authEspecialista:(req,res,next)=>{if(req.get('authorization')!=='Bearer fixture-doctor')return res.sendStatus(401);req.especialistaId=1;next();},enabled:()=>true});
+  const previewAssistente=opts=>previewAssistenteAgenda({...opts,interpretar:async()=>({acao:'adicionar',data:day,inicio:'09:00',fim:'10:00'})});
+  const app=fixtureApp(pool,()=>true,previewAssistente);registrarAgendaRealV4(app,{pool,previewAssistente,authEspecialista:(req,res,next)=>{if(req.get('authorization')!=='Bearer fixture-doctor')return res.sendStatus(401);req.especialistaId=1;next();},enabled:()=>true});
   server=await new Promise(r=>{const s=app.listen(0,'127.0.0.1',()=>r(s));});
   const base='http://127.0.0.1:'+server.address().port;
   const req=async(path,body,token='owner-token')=>{const r=await fetch(base+path,{method:body===undefined?'GET':'PATCH',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,d:await r.json().catch(()=>({}))}};
   const ap=ROOT+'/agenda',np=ROOT+'/notificacoes',real='/api/especialista/v4/agenda';
   assert.deepEqual((await req(ap)).d.disponibilidade,[]);
+  const preview=async(path,token)=>{const r=await fetch(base+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({texto:'abra o horário das nove às dez',data:day})});return {status:r.status,d:await r.json().catch(()=>({}))}};
+  assert.equal((await preview(ROOT+'/assistente','other-token')).status,403);
+  const a=await preview(ROOT+'/assistente','owner-token'),b=await preview(real+'/assistente','fixture-doctor');
+  assert.equal(a.status,200);assert.deepEqual(a.d,b.d);assert.equal(a.d.horarios.length,2);assert.deepEqual((await req(ap)).d.disponibilidade,[]);assert.deepEqual((await req(real,undefined,'fixture-doctor')).d.disponibilidade,[]);
   assert.equal((await req(np)).d.disponiveis.whatsapp,false);
   assert.equal((await req(ap,{acao:'adicionar',horarios:[start,end]})).status,200);
   const realAdd=await req(real,{acao:'adicionar',horarios:[start,end]},'fixture-doctor');assert.equal(realAdd.status,200);
