@@ -57,6 +57,8 @@ import {
   resolverJanela,
   validarHorarioReserva,
   validarTamanhoDisponibilidade,
+  normalizarDisponibilidadeParaSalvar,
+  migrarLimiteDisponibilidadeEspecialista,
   AGENDA_MAX_ITENS_DISPONIBILIDADE,
 } from "./agenda-slots.js";
 import {
@@ -2457,6 +2459,7 @@ async function initDB() {
       criado_em               TIMESTAMP DEFAULT NOW()
     )`).catch(()=>{});
     await migrarOfertas(pool);
+    await migrarLimiteDisponibilidadeEspecialista(pool);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_especialista ON agendamentos_especialistas(especialista_id)`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_pagbank ON agendamentos_especialistas(pagbank_order_id)`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_status ON agendamentos_especialistas(pagamento_status)`).catch(()=>{});
@@ -8491,6 +8494,7 @@ function especialidadeEmBreve(especialidade) {
 }
 
 function especialistaRecorrenteSemanal(esp) {
+  if(esp?.v4_rqe_verificado_em)return false; // V4 availability is explicit, never repeated by specialty.
   return Number(esp?.id) === 10 || String(esp?.especialidade || '').toLowerCase() === 'endocrinologia';
 }
 
@@ -8534,16 +8538,16 @@ app.get('/api/especialistas/:especialidade', rlGeral, async (req, res) => {
       return res.json({ ok: true, em_breve: true, especialistas: [] });
     }
 const { rows } = await pool.query(
-      `SELECT id, nome_exibicao, especialidade, crm, rqe, uf, valor_consulta, foto_url, bio, disponibilidade
+      `SELECT id, nome_exibicao, especialidade, crm, rqe, uf, valor_consulta, foto_url, bio, disponibilidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em
           FROM especialistas
          WHERE LOWER(especialidade) = LOWER($1) AND ativo = true AND (visivel = true OR visivel IS NULL)
          ORDER BY id ASC`,
       [req.params.especialidade]
     );
     const agora = new Date();
-    const normalizados = rows.map((esp) => ({
+    const normalizados = rows.map(({v4_rqe_verificado_em,...esp}) => ({
       ...esp,
-      disponibilidade: normalizarDisponibilidadeEspecialista(esp.disponibilidade, { recorrenteSemanal: especialistaRecorrenteSemanal(esp), agora }),
+      disponibilidade: normalizarDisponibilidadeEspecialista(esp.disponibilidade, { recorrenteSemanal: especialistaRecorrenteSemanal({...esp,v4_rqe_verificado_em}), agora }),
     }));
     // Remove horários já reservados (antes o paciente só descobria no 409).
     let ocupados = new Map();
@@ -8572,13 +8576,13 @@ app.get('/api/especialistas/:especialistaId/horarios', rlGeral, async (req, res)
     const espId = parseInt(req.params.especialistaId, 10);
     if (!espId) return res.status(400).json({ ok: false, error: 'ID inválido' });
     const { rows } = await pool.query(
-      `SELECT disponibilidade, especialidade FROM especialistas WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL)`,
+      `SELECT disponibilidade, especialidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em FROM especialistas WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL)`,
       [espId]
     );
     if (!rows.length) return res.status(404).json({ ok: false, error: 'Especialista não encontrado' });
     if (especialidadeEmBreve(rows[0].especialidade)) return res.json({ ok: true, em_breve: true, disponibilidade: [] });
     const agora = new Date();
-    const disp = normalizarDisponibilidadeEspecialista(rows[0].disponibilidade, { recorrenteSemanal: especialistaRecorrenteSemanal({ id: espId, especialidade: rows[0].especialidade }), agora });
+    const disp = normalizarDisponibilidadeEspecialista(rows[0].disponibilidade, { recorrenteSemanal: especialistaRecorrenteSemanal({ id: espId, ...rows[0] }), agora });
     const ocupados = disp.length
       ? await listarOcupadosAgenda('especialistas', espId, agora, new Date(agora.getTime() + AGENDA_HORIZONTE_DIAS * 24 * 60 * 60 * 1000))
       : [];
@@ -8596,7 +8600,7 @@ app.get('/api/especialistas/slots/:especialistaId', rlGeral, async (req, res) =>
     const janela = resolverJanela({ inicio: req.query.inicio, dias: req.query.dias, agora });
     if (!janela.ok) return res.status(400).json({ ok: false, error: janela.error });
     const { rows } = await pool.query(
-      `SELECT id, especialidade, disponibilidade FROM especialistas
+      `SELECT id, especialidade, disponibilidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em FROM especialistas
         WHERE id = $1 AND ativo = true AND (visivel = true OR visivel IS NULL) LIMIT 1`,
       [espId]
     );
@@ -9078,7 +9082,9 @@ async function confirmarOfertaV4(a,r){
   if(r.pedido){const ag=await confirmarEspPorPedidoPagBank(r.pedido);if(ag)await notificarAgendamentoEspecialistaConfirmado(ag.id);}
 }
 const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret:JWT_SECRET,reservarSlotAtomico,
-  slots:m=>normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:especialistaRecorrenteSemanal(m)}),
+  slots:m=>normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:false}),
+  ocupados:async(m,ini,fim)=>listarOcupadosAgenda('especialistas',m.id,ini,fim),
+  duracaoMin:ESP_DURACAO_MIN,
   conflito:buscarConflitoAgenda,config:v4ConfigEspecialista,preco:precificarModalidade,
   sendMail:enviarAvisoOfertaV4,gateway:gatewayOfertaV4,confirmar:confirmarOfertaV4,enabled:v4OfertasEnabled});
 setInterval(()=>v4Ofertas.reconciliar().catch(()=>{}),60000).unref();
@@ -9246,11 +9252,11 @@ app.patch('/api/admin/especialista/:id/disponibilidade', checkAdmin, async (req,
     if (!id || isNaN(id)) return res.status(400).json({ ok: false, error: 'ID inválido' });
     const { disponibilidade } = req.body || {};
     if (!Array.isArray(disponibilidade)) return res.status(400).json({ ok: false, error: 'Disponibilidade deve ser um array' });
-    const tamanhoDispAdmin = validarTamanhoDisponibilidade(disponibilidade);
+    const tamanhoDispAdmin = normalizarDisponibilidadeParaSalvar(disponibilidade);
     if (!tamanhoDispAdmin.ok) return res.status(400).json({ ok: false, error: tamanhoDispAdmin.error });
     const { rows } = await pool.query(
       `UPDATE especialistas SET disponibilidade = $1::jsonb WHERE id = $2 RETURNING id, nome_exibicao`,
-      [JSON.stringify(disponibilidade), id]
+      [JSON.stringify(tamanhoDispAdmin.slots), id]
     );
     if (!rows.length) return res.status(404).json({ ok: false, error: 'Especialista não encontrado' });
     console.log(`[ESP-ADMIN] Disponibilidade do especialista #${id} atualizada pelo admin (${disponibilidade.length} slot(s))`);
@@ -9428,9 +9434,9 @@ app.patch('/api/especialista/disponibilidade', authEspecialista, async (req, res
     if (!Array.isArray(disponibilidade)) {
       return res.status(400).json({ ok: false, error: 'Disponibilidade inválida' });
     }
-    const tamanhoDisp = validarTamanhoDisponibilidade(disponibilidade);
+    const tamanhoDisp = normalizarDisponibilidadeParaSalvar(disponibilidade);
     if (!tamanhoDisp.ok) return res.status(400).json({ ok: false, error: tamanhoDisp.error });
-    await pool.query(`UPDATE especialistas SET disponibilidade = $1::jsonb WHERE id = $2`, [JSON.stringify(disponibilidade), req.especialistaId]);
+    await pool.query(`UPDATE especialistas SET disponibilidade = $1::jsonb WHERE id = $2`, [JSON.stringify(tamanhoDisp.slots), req.especialistaId]);
     console.log(`[ESP-DISP] Especialista #${req.especialistaId} atualizou disponibilidade`);
     return res.json({ ok: true });
   } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
@@ -15317,13 +15323,13 @@ app.get("/api/julie/pix/qr/:token", async(req,res)=>{
 // Production patient access still requires the existing app/web authentication flow.
 const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
 const juliePublicReception = createJuliePublicReception(pool, {whatsappEnabled:juliePixAllowed,lookupSpecialists: async (specialty) => {
-  const {rows} = await pool.query(`SELECT id,nome_exibicao,especialidade,crm,rqe,uf,valor_consulta,disponibilidade
+  const {rows} = await pool.query(`SELECT id,nome_exibicao,especialidade,crm,rqe,uf,valor_consulta,disponibilidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em
     FROM especialistas WHERE ativo=true AND (visivel=true OR visivel IS NULL)
     AND ($1='all' OR lower(especialidade)=$1) ORDER BY id LIMIT 50`, [specialty]);
   const agora = new Date();
   const visible = rows.filter(e=>!especialidadeEmBreve(e.especialidade));
   const occupied = await mapaOcupadosEspecialistas(visible.map(e=>e.id), agora, new Date(agora.getTime()+AGENDA_HORIZONTE_DIAS*86400000));
-  return visible.map(e=>({...e, disponibilidade:removerOcupadosIso(normalizarDisponibilidadeEspecialista(e.disponibilidade,{recorrenteSemanal:especialistaRecorrenteSemanal(e),agora}),occupied.get(Number(e.id)))}));
+  return visible.map(({v4_rqe_verificado_em,...e})=>({...e, disponibilidade:removerOcupadosIso(normalizarDisponibilidadeEspecialista(e.disponibilidade,{recorrenteSemanal:especialistaRecorrenteSemanal({...e,v4_rqe_verificado_em}),agora}),occupied.get(Number(e.id)))}));
 }});
 
 // Consent-gated post-care outbox; outbound templates require a separate explicit activation flag.

@@ -156,3 +156,18 @@ test("paginação por dia não corta um dia ao meio", async () => {
   assert.equal(umDia.slots.length, 2);
   assert.equal(umDia.proximoInicio, "2026-11-22");
 });
+
+import {normalizarDisponibilidadeParaSalvar} from '../agenda-slots.js';
+test('availability payloads dedupe equivalent instants, canonicalize timezone, and cannot grow on repeated saves',()=>{
+  const slot='2026-12-24T09:00:00-03:00';
+  const payload=[slot,{iso:'2026-12-24T12:00:00.000Z',hora:'fake',dia:'fake'}];
+  let r=normalizarDisponibilidadeParaSalvar(payload);
+  assert.equal(r.ok,true);assert.equal(r.slots.length,1);assert.equal(r.slots[0].iso,slot);
+  for(let i=0;i<1000;i++){r=normalizarDisponibilidadeParaSalvar([...r.slots,slot]);assert.equal(r.slots.length,1);}
+  assert.equal(normalizarDisponibilidadeParaSalvar(Array(2001).fill(slot)).ok,false);
+  assert.equal(normalizarDisponibilidadeParaSalvar([{iso:slot,extra:'x'.repeat(256001)}]).ok,false);
+  assert.equal(normalizarDisponibilidadeParaSalvar(['2026-02-30T09:00:00-03:00']).ok,false);
+  assert.equal(normalizarDisponibilidadeParaSalvar(['2026-12-24']).ok,false);
+  const base=Date.parse('2026-12-24T09:00:00-03:00');
+  assert.equal(normalizarDisponibilidadeParaSalvar(Array.from({length:49},(_,i)=>new Date(base+i*60000).toISOString())).ok,false);
+});

@@ -300,6 +300,44 @@ export function validarTamanhoDisponibilidade(valor) {
   return { ok: true };
 }
 
+/** Availability of specialists is a bounded JSON value, never a table of generated dates. */
+export const AGENDA_MAX_BYTES_DISPONIBILIDADE = 256000;
+export async function migrarLimiteDisponibilidadeEspecialista(db){
+  // NOT VALID avoids scanning or modifying old rows. The database rejects new oversized writes.
+  await db.query(`DO $guard$ BEGIN
+    IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='especialistas'::regclass AND conname='especialistas_disponibilidade_limite_v4') THEN
+      ALTER TABLE especialistas ADD CONSTRAINT especialistas_disponibilidade_limite_v4 CHECK (
+        disponibilidade IS NULL OR CASE WHEN jsonb_typeof(disponibilidade)='array' THEN
+          jsonb_array_length(disponibilidade)<=2000 AND octet_length(disponibilidade::text)<=256000
+        ELSE false END
+      ) NOT VALID;
+    END IF;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+  END $guard$;`);
+}
+export function normalizarDisponibilidadeParaSalvar(lista) {
+  if(!Array.isArray(lista)||lista.length>AGENDA_MAX_ITENS_DISPONIBILIDADE)
+    return {ok:false,error:'Disponibilidade deve conter no máximo '+AGENDA_MAX_ITENS_DISPONIBILIDADE+' horários.'};
+  if(Buffer.byteLength(JSON.stringify(lista),'utf8')>AGENDA_MAX_BYTES_DISPONIBILIDADE)
+    return {ok:false,error:'Disponibilidade muito grande.'};
+  const porDia=new Map(),vistos=new Set(),out=[];
+  for(const item of lista){
+    const valor=typeof item==='string'?item:item&&typeof item==='object'&&!Array.isArray(item)?(item.iso||item.data||item.datetime):null;
+    if(typeof valor!=='string'||valor.length>40||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::00(?:\.000)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(valor)||!parseDataLocal(valor.slice(0,10)))
+      return {ok:false,error:'Horário inválido na disponibilidade.'};
+    const d=new Date(valor),ts=d.getTime();
+    if(!Number.isFinite(ts)||ts%MIN_MS!==0)return {ok:false,error:'Horário inválido na disponibilidade.'};
+    if(vistos.has(ts))continue;
+    vistos.add(ts);
+    const slot=formatarSlot(d),n=(porDia.get(slot.data)||0)+1;
+    if(n>AGENDA_MAX_HORARIOS_POR_DIA)return {ok:false,error:'Limite de horários por dia excedido.'};
+    porDia.set(slot.data,n);
+    out.push({iso:slot.data+'T'+slot.hora+':00-03:00',dia:slot.dia_semana,hora:slot.hora});
+  }
+  out.sort((a,b)=>new Date(a.iso)-new Date(b.iso));
+  return {ok:true,slots:out};
+}
+
 /**
  * Pagina a lista já filtrada respeitando o limite rígido sem cortar um dia ao
  * meio: se estourar, devolve só os dias completos e aponta `proximoInicio`
