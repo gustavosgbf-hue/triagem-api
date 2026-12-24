@@ -1,12 +1,12 @@
-import {alterarAgendaComBloqueios,diasBloqueadosV4,preferenciasV4} from './v4-agenda-real.js';
-import {normalizarDisponibilidadeParaSalvar} from './agenda-slots.js';
+import {preferenciasV4} from './v4-agenda-real.js';
+import {estadoSandboxModalidades,alterarSandboxModalidades} from './v4-sandbox-modalidades.js';
 
 // Owner-only sandbox. No references to specialists, patient records, bookings,
 // gateway, email, queues or notifications. A DB constraint permits ONE row.
 const ROOT='/api/admin/especialistas/v4/sandbox';
 const OWNER='gustavosgbf@gmail.com';
 const canais=Object.freeze({email:false,whatsapp:false,push:false});
-const vazio=()=>({disponibilidade:[],dias_bloqueados:[],preferencias:{email:true,whatsapp:false,push:false}});
+const vazio=()=>({disponibilidade:[],disponibilidade_video:[],dias_bloqueados:[],preferencias:{email:true,whatsapp:false,push:false}});
 const fail=(res,status,error)=>res.status(status).json({ok:false,error});
 const validPrefs=b=>b&&typeof b==='object'&&!Array.isArray(b)&&Object.keys(b).length>0&&Object.keys(b).every(k=>Object.hasOwn(canais,k)&&typeof b[k]==='boolean');
 export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled,previewAssistente,limiteAssistente=(_req,_res,next)=>next()}){
@@ -17,7 +17,9 @@ export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled,previewAssi
   "disponibilidade JSONB NOT NULL DEFAULT '[]'::jsonb CHECK(CASE WHEN jsonb_typeof(disponibilidade)='array' THEN jsonb_array_length(disponibilidade)<=2000 AND octet_length(disponibilidade::text)<=256000 ELSE false END),"+
   "dias_bloqueados JSONB NOT NULL DEFAULT '[]'::jsonb CHECK(CASE WHEN jsonb_typeof(dias_bloqueados)='array' THEN jsonb_array_length(dias_bloqueados)<=91 AND octet_length(dias_bloqueados::text)<=2048 ELSE false END),"+
   "preferencias JSONB NOT NULL DEFAULT '{\"email\":true,\"whatsapp\":false,\"push\":false}'::jsonb CHECK(jsonb_typeof(preferencias)='object' AND octet_length(preferencias::text)<=256),"+
-  "atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW())").catch(e=>{ready=null;throw e;});
+  "atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW());"+
+  "ALTER TABLE v4_admin_sandbox ADD COLUMN IF NOT EXISTS disponibilidade_video JSONB NOT NULL DEFAULT '[]'::jsonb CHECK(CASE WHEN jsonb_typeof(disponibilidade_video)='array' THEN jsonb_array_length(disponibilidade_video)<=2000 AND octet_length(disponibilidade_video::text)<=256000 ELSE false END);"+
+  "DO $$ BEGIN LOCK TABLE v4_admin_sandbox IN ACCESS EXCLUSIVE MODE; IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='v4_admin_sandbox'::regclass AND conname='v4_admin_sandbox_total_limite') THEN ALTER TABLE v4_admin_sandbox ADD CONSTRAINT v4_admin_sandbox_total_limite CHECK(CASE WHEN jsonb_typeof(disponibilidade)='array' AND jsonb_typeof(disponibilidade_video)='array' THEN jsonb_array_length(disponibilidade)+jsonb_array_length(disponibilidade_video)<=2000 ELSE false END); END IF; END $$;").catch(e=>{ready=null;throw e;});
  const gate=(req,res,next)=>{
   res.set('Cache-Control','no-store');
   if(!enabled())return fail(res,404,'Ambiente de teste indisponível.');
@@ -29,13 +31,13 @@ export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled,previewAssi
   });
  };
  const read=async(db,lock=false)=>{
-  const {rows}=await db.query("SELECT disponibilidade,dias_bloqueados,preferencias FROM v4_admin_sandbox WHERE id=1"+(lock?' FOR UPDATE':''));
+  const {rows}=await db.query("SELECT disponibilidade,disponibilidade_video,dias_bloqueados,preferencias FROM v4_admin_sandbox WHERE id=1"+(lock?' FOR UPDATE':''));
   return rows[0]||vazio();
  };
  const project=row=>{
-  const r=normalizarDisponibilidadeParaSalvar(row.disponibilidade||[]);
+  const r=estadoSandboxModalidades(row);
   if(!r.ok)throw Error('Estado inválido.');
-  return {ok:true,sandbox:true,disponibilidade:r.slots,dias_bloqueados:diasBloqueadosV4({agenda_dias_bloqueados:row.dias_bloqueados})};
+  return {...r,sandbox:true};
  };
  const prefs=row=>({ok:true,sandbox:true,preferencias:preferenciasV4({notificacoes_v4:row.preferencias}),disponiveis:canais});
  async function tx(fn){
@@ -52,14 +54,13 @@ export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled,previewAssi
  });
  app.patch(ROOT+'/agenda',gate,async(req,res)=>{
   const b=req.body;
-  if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['acao','data','horarios'].includes(k))||(b.acao==='resetar'&&Object.keys(b).length!==1))return fail(res,400,'Ação inválida.');
+  if(!b||typeof b!=='object'||Array.isArray(b))return fail(res,400,'Ação inválida.');
   try{
    const out=await tx(async(db,row)=>{
-    const r=b.acao==='resetar'?{ok:true,slots:[],dias_bloqueados:[]}:
-     alterarAgendaComBloqueios(row.disponibilidade,{agenda_dias_bloqueados:row.dias_bloqueados},b);
+    const r=alterarSandboxModalidades(row,b);
     if(!r.ok)return r;
-    await db.query("UPDATE v4_admin_sandbox SET disponibilidade=$1::jsonb,dias_bloqueados=$2::jsonb,atualizado_em=NOW() WHERE id=1",[JSON.stringify(r.slots),JSON.stringify(r.dias_bloqueados)]);
-    return {ok:true,sandbox:true,disponibilidade:r.slots,dias_bloqueados:r.dias_bloqueados};
+    await db.query("UPDATE v4_admin_sandbox SET disponibilidade=$1::jsonb,disponibilidade_video=$2::jsonb,dias_bloqueados=$3::jsonb,atualizado_em=NOW() WHERE id=1",[JSON.stringify(r.disponibilidade),JSON.stringify(r.disponibilidade_video),JSON.stringify(r.dias_bloqueados)]);
+    return {...r,sandbox:true};
    });
    return res.status(out.ok?200:400).json(out);
   }catch{fail(res,503,'Não foi possível atualizar a agenda de teste.');}
@@ -68,7 +69,7 @@ export function registrarSandboxAdminV4(app,{pool,checkAdmin,enabled,previewAssi
   try{
    await schema();const row=await read(pool);
    if(!previewAssistente)return fail(res,503,'Assistente indisponível.');
-   const r=await previewAssistente({body:req.body,slots:row.disponibilidade,config:{agenda_dias_bloqueados:row.dias_bloqueados}});
+   const r=await previewAssistente({body:req.body,row});
    return res.status(r.ok?200:r.status||400).json(r);
   }catch{return fail(res,503,'Assistente indisponível.');}
  });
