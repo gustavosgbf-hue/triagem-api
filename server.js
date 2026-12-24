@@ -1,4 +1,8 @@
+import { criarGatewayOfertaV4 } from './v4-gateway-ofertas.js';
+import { migrarAnexosV4, inserirAnexoV4, anexosV4Assinados, registrarAnexosV4 } from './v4-anexos-privados.js';
 import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.js";
+import { registerSolicitacoesEspecialistas } from "./especialista-solicitacoes.js";
+import { registrarOfertasEspecialistas, migrarOfertas, ofertaReservaAtiva, especialidadeOfertaV4 } from "./v4-solicitacao-ofertas.js";
 import fs from "fs";
 import { configurarModalidades, precificarModalidade, calcularUpgrade, calcularRepasse, tipoRelatorio } from "./v4-modalidades.js";
 import { permissoesPainelV4 } from "./painel-unificado-acesso.js";
@@ -13,6 +17,7 @@ import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
+import { parsePilotFlowResponse } from "./julie-native-flow.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
@@ -322,7 +327,7 @@ async function confirmarStripeAgendamento(session) {
     const { rows: confirmados } = await pool.query(`UPDATE agendamentos_psicologia SET ${PSI_CONFIRMAR_SET_SQL}, pagamento_metodo='cartao' WHERE id=$1 AND pagamento_status='pendente' AND stripe_checkout_session_id=$3 RETURNING ${PSI_CONFIRMAR_RETURNING_SQL}`, [id, PSI_COMISSAO_PCT, session.id]);
     if (confirmados[0]) await notificarPsiConfirmado(confirmados[0]);
   } else {
-    const { rows: confirmados } = await pool.query(`UPDATE agendamentos_especialistas SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado', pagamento_metodo='cartao' WHERE id=$1 AND pagamento_status='pendente' AND stripe_checkout_session_id=$2 RETURNING id`, [id, session.id]);
+    const { rows: confirmados } = await pool.query(`UPDATE agendamentos_especialistas SET pagamento_status='confirmado', pagamento_confirmado_em=NOW(), status='confirmado', pagamento_metodo='cartao', v4_total_pago_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END, v4_repasse_centavos=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100)*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100)::int ELSE v4_repasse_centavos END, valor_repasse=CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END WHERE id=$1 AND pagamento_status='pendente' AND stripe_checkout_session_id=$2 AND (v4_solicitacao_id IS NULL OR (v4_oferta_meio='cartao' AND status NOT IN ('cancelado','cancelada'))) RETURNING id`, [id, session.id]);
     if (confirmados[0]) await notificarAgendamentoEspecialistaConfirmado(id);
   }
   return true;
@@ -2451,6 +2456,7 @@ async function initDB() {
       valor_repasse           NUMERIC(10,2),
       criado_em               TIMESTAMP DEFAULT NOW()
     )`).catch(()=>{});
+    await migrarOfertas(pool);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_especialista ON agendamentos_especialistas(especialista_id)`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_pagbank ON agendamentos_especialistas(pagbank_order_id)`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_status ON agendamentos_especialistas(pagamento_status)`).catch(()=>{});
@@ -2468,6 +2474,7 @@ async function initDB() {
       created_at TIMESTAMP DEFAULT NOW()
     )`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_consulta_msgs ON consulta_mensagens(agendamento_id, agendamento_type)`).catch(()=>{});
+    await migrarAnexosV4(pool);
     await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS stripe_checkout_session_id TEXT`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_paciente ON agendamentos_especialistas(paciente_id)`).catch(()=>{});
     // V4 add-on: params/admin preferences and a single, auditable upgrade payment.
@@ -6265,6 +6272,7 @@ app.get('/api/paciente/agendamentos', authPaciente, async (req, res) => {
       `SELECT ae.id,
               ae.especialista_nome AS profissional_nome,
               ae.especialidade     AS tipo_consulta,
+              COALESCE(ae.modalidade,'video') AS modalidade,
               ae.horario_agendado,
               ae.valor_cobrado,
               ae.pagamento_status,
@@ -6725,7 +6733,7 @@ async function buscarConflitoAgenda(db, modulo, profissionalId, horarioIso, excl
         AND horario_agendado < ($2::timestamp + make_interval(mins => $3::int))
         AND ($4::int IS NULL OR id <> $4::int)
         AND status NOT IN ('cancelado','cancelada')
-        AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+        AND ${modulo === 'especialistas' ? ofertaReservaAtiva : "(pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')"}
       LIMIT 1`,
     [profissionalId, horarioIso, cfg.duracao, excluirId]
   );
@@ -6740,7 +6748,7 @@ async function listarOcupadosAgenda(modulo, profissionalId, inicioUtc, fimUtc) {
         AND horario_agendado > ($2::timestamp - make_interval(mins => $4::int))
         AND horario_agendado < ($3::timestamp + make_interval(mins => $4::int))
         AND status NOT IN ('cancelado','cancelada')
-        AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+        AND ${modulo === 'especialistas' ? ofertaReservaAtiva : "(pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')"}
       ORDER BY horario_agendado
       LIMIT ${AGENDA_MAX_OCUPADOS_CONSULTA}`,
     [profissionalId, inicioUtc.toISOString(), fimUtc.toISOString(), cfg.duracao]
@@ -6914,8 +6922,8 @@ async function confirmarEspPorPedidoPagBank(pedido) {
             v4_total_pago_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado*100)::int ELSE v4_total_pago_centavos END,
             v4_repasse_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100) * COALESCE((v4_preco_config->>'repassePercentual')::numeric, 0)/100)::int ELSE v4_repasse_centavos END,
             valor_repasse = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado * COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END
-      WHERE pagbank_order_id = $1 AND pagamento_status = 'pendente'
-        AND (($2::bigint > 0 AND ROUND(valor_cobrado * 100) = $2::bigint) OR (v4_preco_config IS NULL AND $2::bigint = 0))
+      WHERE pagbank_order_id = $1 AND pagamento_status = 'pendente' AND (v4_solicitacao_id IS NULL OR (v4_oferta_meio='pix' AND status NOT IN ('cancelado','cancelada')))
+        AND ((v4_preco_config IS NULL AND ($2::bigint=0 OR ROUND(valor_cobrado*100)<=$2::bigint)) OR (v4_preco_config IS NOT NULL AND $2::bigint>0 AND ROUND(valor_cobrado*100)=$2::bigint))
       RETURNING ${ret}`,
     [pedido.id, pedido.valorPagoCentavos || 0]
   );
@@ -6928,8 +6936,8 @@ async function confirmarEspPorPedidoPagBank(pedido) {
             v4_repasse_centavos = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(ROUND(valor_cobrado*100) * COALESCE((v4_preco_config->>'repassePercentual')::numeric, 0)/100)::int ELSE v4_repasse_centavos END,
             valor_repasse = CASE WHEN v4_preco_config IS NOT NULL THEN ROUND(valor_cobrado * COALESCE((v4_preco_config->>'repassePercentual')::numeric,0)/100,2) ELSE valor_repasse END,
               pagbank_order_id = $3
-        WHERE id = $1 AND pagamento_status = 'pendente'
-          AND (($2::bigint > 0 AND ROUND(valor_cobrado * 100) = $2::bigint) OR (v4_preco_config IS NULL AND $2::bigint = 0))
+        WHERE id = $1 AND pagamento_status = 'pendente' AND (v4_solicitacao_id IS NULL OR (v4_oferta_meio='pix' AND status NOT IN ('cancelado','cancelada') AND (pagbank_order_id IS NULL OR pagbank_order_id=$3)))
+          AND ((v4_preco_config IS NULL AND ($2::bigint=0 OR ROUND(valor_cobrado*100)<=$2::bigint)) OR (v4_preco_config IS NOT NULL AND $2::bigint>0 AND ROUND(valor_cobrado*100)=$2::bigint))
         RETURNING ${ret}`,
       [refId, pedido.valorPagoCentavos || 0, pedido.id]
     ));
@@ -7497,6 +7505,7 @@ app.post('/api/agendamentos/stripe/checkout-session', rlGeral, async (req,res) =
     const tabela = tipo === 'psicologia' ? 'agendamentos_psicologia' : 'agendamentos_especialistas';
     const {rows} = await pool.query(`SELECT id,valor_cobrado,paciente_email,pagamento_status,stripe_checkout_session_id FROM ${tabela} WHERE id=$1`,[id]);
     const ag=rows[0];
+    if(tipo==='especialista' && (await pool.query('SELECT v4_solicitacao_id FROM agendamentos_especialistas WHERE id=$1',[id])).rows[0]?.v4_solicitacao_id)return res.status(403).json({ok:false,error:'Use o link da oferta.'});
     const acesso=String(req.body?.acessoToken || '');
     let autorizado=false;
     try { autorizado=tokenAcessoValido(jwt.verify(acesso,JWT_SECRET),tipo==='psicologia'?'psicologia':'especialistas',id); } catch(_) {}
@@ -8427,7 +8436,7 @@ app.get('/api/especialistas/horarios-ocupados/:especialistaId', rlGeral, async (
       `SELECT horario_agendado FROM agendamentos_especialistas
         WHERE especialista_id = $1
           AND status NOT IN ('cancelado','cancelada')
-          AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+          AND ${ofertaReservaAtiva}
           AND horario_agendado >= NOW()
           AND horario_agendado <= NOW() + ($2 || ' days')::interval
         ORDER BY horario_agendado`,
@@ -8496,7 +8505,7 @@ async function mapaOcupadosEspecialistas(ids, inicioUtc, fimUtc) {
         AND horario_agendado > ($2::timestamp - make_interval(mins => $4::int))
         AND horario_agendado < ($3::timestamp + make_interval(mins => $4::int))
         AND status NOT IN ('cancelado','cancelada')
-        AND (pagamento_status = 'confirmado' OR criado_em > NOW() - INTERVAL '35 minutes')
+        AND ${ofertaReservaAtiva}
       ORDER BY horario_agendado
       LIMIT 5000`,
     [lista, inicioUtc.toISOString(), fimUtc.toISOString(), ESP_DURACAO_MIN]
@@ -8513,6 +8522,9 @@ function removerOcupadosIso(isos, ocupados) {
   if (!ocupados || !ocupados.length) return isos;
   return removerOcupados(isos.map((i) => new Date(i)), ocupados, ESP_DURACAO_MIN).map((d) => d.toISOString());
 }
+
+registerSolicitacoesEspecialistas(app, {pool, checkAdmin,onNew:notificarNovaSolicitacaoV4}).ensureSchema()
+  .catch(() => console.warn("[SOLICITACOES] Schema indisponível; nova tentativa na próxima solicitação."));
 
 // ── ESPECIALISTAS: listar por especialidade ───────────────────────────────────
 // Wildcard — deve ficar DEPOIS das rotas específicas
@@ -8743,7 +8755,7 @@ app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
     const espIdNum = idProfissional(especialistaId);
     if (!espIdNum) return res.status(400).json({ ok: false, error: 'Especialista inválido' });
     const espRes = await pool.query(
-      `SELECT id, nome_exibicao, especialidade, valor_consulta, v4_config, ativo, visivel, disponibilidade
+      `SELECT id, nome_exibicao, especialidade, valor_consulta, ativo, disponibilidade, (to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em
          FROM especialistas WHERE id = $1 LIMIT 1`,
       [espIdNum]
     );
@@ -8754,13 +8766,9 @@ app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Especialista temporariamente indisponível.' });
     }
     const esp = espRes.rows[0];
-    const modalidadeFinal = modalidade === 'video' ? 'video' : modalidade === 'chat' ? 'chat' : null;
-    if(!modalidadeFinal)return res.status(400).json({ok:false,error:'Escolha Chat ou Videochamada + chat.'});
-    if(modalidadeFinal==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
-    // Existing catalog can still be read, but no unapproved professional may receive a new V4 booking.
-    if(esp.visivel!==true)return res.status(403).json({ok:false,error:'Especialista não publicado.'});
-    const configV4=v4ConfigEspecialista(esp);
-    const precoV4Centavos=precificarModalidade(configV4,modalidadeFinal);
+    // Legacy catalog keeps its existing pricing and video behavior. Verified V4 doctors use only signed offers.
+    if(esp.v4_rqe_verificado_em)return res.status(403).json({ok:false,error:'Solicite um horário pelo perfil deste especialista.'});
+    const modalidadeFinal = String(modalidade || 'video').toLowerCase() === 'chat' ? 'chat' : 'video';
     const slotStart = new Date(horario_agendado);
     if (isNaN(slotStart.getTime())) return res.status(400).json({ ok: false, error: 'Horário inválido' });
     // Só aceita horário cadastrado, futuro e dentro do horizonte de 90 dias.
@@ -8790,11 +8798,11 @@ app.post('/api/especialistas/agendamento/criar', rlGeral, async (req, res) => {
       const result = await db.query(
         `INSERT INTO agendamentos_especialistas
           (especialista_id, especialista_nome, especialidade, paciente_nome, paciente_email,
-           paciente_tel, paciente_cpf, horario_agendado, valor_cobrado, paciente_id, modalidade, v4_preco_config)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
+           paciente_tel, paciente_cpf, horario_agendado, valor_cobrado, paciente_id, modalidade)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
          RETURNING id, valor_cobrado`,
         [espIdNum, esp.nome_exibicao, esp.especialidade, paciente_nome, emailNorm,
-         paciente_tel||'', paciente_cpf||'', slotStart.toISOString(), precoV4Centavos/100, pacienteId, modalidadeFinal,JSON.stringify(configV4)]
+         paciente_tel||'', paciente_cpf||'', slotStart.toISOString(), esp.valor_consulta, pacienteId, modalidadeFinal]
       );
       return result.rows[0];
     });
@@ -8823,7 +8831,7 @@ app.post('/api/especialistas/pagbank/order', rlGeral, async (req, res) => {
       [agendamentoId]
     );
     const ag = agRes.rows[0];
-    if(ag?.modalidade==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
+    if(ag && (await pool.query('SELECT v4_solicitacao_id FROM agendamentos_especialistas WHERE id=$1',[agendamentoId])).rows[0]?.v4_solicitacao_id)return res.status(403).json({ok:false,error:'Use o link da oferta.'});
     const elegivel = agendamentoAceitaCobranca(ag);
     if (!elegivel.ok) return res.status(elegivel.status).json({ ok: false, error: elegivel.status === 409 && ag?.pagamento_status === 'confirmado' ? 'Já pago' : elegivel.error });
     // Re-verifica horário/conflito (race condition)
@@ -9048,6 +9056,32 @@ const authEspecialista = async (req, res, next) => {
     next();
   } catch(e) { return res.status(401).json({ ok: false, error: 'Token inválido' }); }
 };
+
+// V4 request-to-booking bridge: default OFF; only signed offers expose payment.
+const v4OfertasEnabled=()=>process.env.ESPECIALISTAS_V4_OFERTAS_LIBERADAS==='1';
+const assinarAnexosV4=(rows,id)=>anexosV4Assinados(rows,id,JWT_SECRET,process.env.API_URL||'https://triagem-api.onrender.com');
+registrarAnexosV4(app,{pool,secret:JWT_SECRET});
+async function enviarAvisoOfertaV4({to,subject,html,key}){
+  if(!process.env.RESEND_API_KEY)return false;
+  const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+process.env.RESEND_API_KEY,'Idempotency-Key':key},body:JSON.stringify({from:'ConsultaJá24h <contato@consultaja24h.com.br>',to:[to],subject,html}),signal:AbortSignal.timeout(8000)});
+  return r.ok&&!!(await r.json()).id;
+}
+async function notificarNovaSolicitacaoV4({id,especialidade,modalidade}){
+  if(!v4OfertasEnabled()||!especialidadeOfertaV4(especialidade)||modalidade!=='chat')return;
+  const {rows}=await pool.query("SELECT id,email,especialidade FROM especialistas WHERE ativo=true AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL AND senha_hash IS NOT NULL AND COALESCE(rqe,'')<>'' AND COALESCE(email,'')<>''");
+  await Promise.allSettled(rows.filter(m=>especialidadeOfertaV4(m.especialidade)===especialidadeOfertaV4(especialidade)).map(m=>enviarAvisoOfertaV4({to:m.email,subject:'ConsultaJá24h | Nova solicitação de horário',html:'<p>Uma solicitação de atendimento está disponível. Acesse seu painel para conferir a preferência e oferecer um horário.</p><p><a href="https://painel.consultaja24h.com.br/">Abrir painel</a></p>',key:'solicitacao-v4-'+id+'-'+m.id})));
+}
+const gatewayOfertaV4=criarGatewayOfertaV4({stripe,stripeReady:()=>process.env.ESPECIALISTAS_V4_CARTAO_LIBERADO==='1'&&stripeCartaoProntoProducao(),pagbankToken:PAGBANK_TOKEN,pixReady:()=>process.env.ESPECIALISTAS_V4_PIX_LIBERADO==='1',pagbankUrl:PAGBANK_URL,consultarPedido:consultarPedidoPagBank,apiUrl:process.env.API_URL||'https://triagem-api.onrender.com',siteUrl:process.env.SITE_URL||'https://consultaja24h.com.br'});
+
+async function confirmarOfertaV4(a,r){
+  if(r.session)return confirmarStripeAgendamento(r.session);
+  if(r.pedido){const ag=await confirmarEspPorPedidoPagBank(r.pedido);if(ag)await notificarAgendamentoEspecialistaConfirmado(ag.id);}
+}
+const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret:JWT_SECRET,reservarSlotAtomico,
+  slots:m=>normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:especialistaRecorrenteSemanal(m)}),
+  conflito:buscarConflitoAgenda,config:v4ConfigEspecialista,preco:precificarModalidade,
+  sendMail:enviarAvisoOfertaV4,gateway:gatewayOfertaV4,confirmar:confirmarOfertaV4,enabled:v4OfertasEnabled});
+setInterval(()=>v4Ofertas.reconciliar().catch(()=>{}),60000).unref();
 
 // V4: login único com permissões calculadas no servidor, sem acessar filas pelo token especialista.
 // A identidade unificada é o e-mail validado + credencial da tabela correspondente.
@@ -9484,7 +9518,8 @@ app.delete('/api/especialistas/agendamento/:id/cancelar', authPaciente, async (r
     if (!rows[0]) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado' });
     if (rows[0].pagamento_status === 'confirmado')
       return res.status(400).json({ ok: false, error: 'Sessão já paga não pode ser cancelada aqui.' });
-    await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1`, [agId]);
+    const cancelado=await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1 AND NOT (v4_solicitacao_id IS NOT NULL AND v4_oferta_meio IS NOT NULL AND pagamento_status='pendente')`, [agId]);
+    if(!cancelado.rowCount)return res.status(409).json({ok:false,error:'Pagamento em conferência. Entre em contato com o suporte.'});
     
     const ag = rows[0];
     const horarioFmt = new Date(ag.horario_agendado).toLocaleString('pt-BR',{timeZone:'America/Fortaleza',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -9523,7 +9558,8 @@ app.delete('/api/especialista/agendamento/:id/cancelar', authEspecialista, async
       [agId, req.especialistaId]
     );
     if (!rows[0]) return res.status(404).json({ ok: false, error: 'Agendamento não encontrado' });
-    await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1`, [agId]);
+    const cancelado=await pool.query(`UPDATE agendamentos_especialistas SET status='cancelado' WHERE id=$1 AND NOT (v4_solicitacao_id IS NOT NULL AND v4_oferta_meio IS NOT NULL AND pagamento_status='pendente')`, [agId]);
+    if(!cancelado.rowCount)return res.status(409).json({ok:false,error:'Pagamento em conferência. Entre em contato com o suporte.'});
     
     const ag = rows[0];
     const horarioFmt = new Date(ag.horario_agendado).toLocaleString('pt-BR',{timeZone:'America/Fortaleza',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -9536,7 +9572,7 @@ app.delete('/api/especialista/agendamento/:id/cancelar', authEspecialista, async
 // ── CONSULTA: buscar dados ────────────────────────────────────────────────────
 async function buscarConsultaConfirmadaPaciente(agId, pacienteId) {
   const agEsp = await pool.query(
-    `SELECT id, 'especialista' AS agendamento_type
+    `SELECT id, 'especialista' AS agendamento_type, v4_solicitacao_id,status,horario_agendado
        FROM agendamentos_especialistas
       WHERE id = $1 AND paciente_id = $2 AND pagamento_status = 'confirmado'
       LIMIT 1`,
@@ -9562,7 +9598,7 @@ app.get('/api/consulta/:agendamentoId', authPaciente, async (req, res) => {
     // Busca na tabela de especialistas
     const agRes = await pool.query(
       `SELECT id, especialista_nome AS profissional_nome, especialidade AS tipo_consulta, 
-              horario_agendado, CASE WHEN modalidade='video' AND $3::boolean AND pagamento_status='confirmado' THEN link_sessao ELSE NULL END AS link_sessao, valor_cobrado, pagamento_status, status, modalidade
+              horario_agendado, CASE WHEN v4_preco_config IS NULL THEN link_sessao WHEN modalidade='video' AND $3::boolean AND pagamento_status='confirmado' THEN link_sessao ELSE NULL END AS link_sessao, valor_cobrado, pagamento_status, status, modalidade
          FROM agendamentos_especialistas 
         WHERE id = $1 AND paciente_id = $2 AND pagamento_status = 'confirmado'`,
       [agId, req.pacienteId, v4VideoLiberado()]
@@ -9595,9 +9631,11 @@ app.get('/api/consulta/:agendamentoId', authPaciente, async (req, res) => {
       [agId, agendamentoType]
     );
     
-    return res.json({ ok: true, agendamento, mensagens: msgsRes.rows });
+    return res.json({ ok: true, agendamento, mensagens: agendamentoType==='especialista'?assinarAnexosV4(msgsRes.rows,agId):msgsRes.rows });
   } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
+
+function chatOfertaLiberado(a){if(!a?.v4_solicitacao_id)return true;const min=(Date.now()-new Date(a.horario_agendado).getTime())/60000;return min>=-15&&min<=120&&!['encerrada','encerrado','cancelada','cancelado'].includes(a.status);}
 
 // ── CONSULTA: enviar mensagem ────────────────────────────────────────────────
 app.post('/api/consulta/:agendamentoId/mensagem', authPaciente, async (req, res) => {
@@ -9608,6 +9646,7 @@ app.post('/api/consulta/:agendamentoId/mensagem', authPaciente, async (req, res)
     if (!texto?.trim()) return res.status(400).json({ ok: false, error: 'Mensagem obrigatória' });
     const consulta = await buscarConsultaConfirmadaPaciente(agId, req.pacienteId);
     if (!consulta) return res.status(404).json({ ok: false, error: 'Consulta não encontrada ou não confirmada' });
+    if(!chatOfertaLiberado(consulta))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
     
     await pool.query(
       `INSERT INTO consulta_mensagens (agendamento_id, autor, texto, agendamento_type)
@@ -9628,7 +9667,14 @@ app.post('/api/consulta/:agendamentoId/upload', authPaciente, uploadConsulta, as
     if (!req.file) return res.status(400).json({ ok: false, error: 'Nenhum arquivo enviado' });
     const consulta = await buscarConsultaConfirmadaPaciente(agId, req.pacienteId);
     if (!consulta) return res.status(404).json({ ok: false, error: 'Consulta não encontrada ou não confirmada' });
+    if(!chatOfertaLiberado(consulta))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
     
+    if(consulta.v4_solicitacao_id){
+      try{
+        const msg=await inserirAnexoV4(pool,{agendamentoId:agId,autor:'paciente',arquivo:req.file,texto:req.body.texto||''});
+        return res.json({ok:true,arquivo_url:assinarAnexosV4([msg],agId)[0].arquivo_url});
+      }catch(e){return res.status(e.status||503).json({ok:false,error:e.status?e.message:'Não foi possível salvar o documento.'});}
+    }
     const ext = req.file.originalname.split('.').pop().toLowerCase();
     const allowed = ['jpg','jpeg','png','gif','pdf'];
     if (!allowed.includes(ext)) return res.status(400).json({ ok: false, error: 'Tipo de arquivo não permitido' });
@@ -9679,7 +9725,7 @@ app.post('/api/especialistas/efi/cartao/cobrar', rlGeral, async (req, res) => {
       [agendamentoId]
     );
     const ag = agRes.rows[0];
-    if(ag?.modalidade==='video'&&!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação.'});
+    if(ag && (await pool.query('SELECT v4_solicitacao_id FROM agendamentos_especialistas WHERE id=$1',[agendamentoId])).rows[0]?.v4_solicitacao_id)return res.status(403).json({ok:false,error:'Use o link da oferta.'});
     const elegivel = agendamentoAceitaCobranca(ag);
     if (!elegivel.ok) return res.status(elegivel.status).json({ ok: false, error: elegivel.status === 409 && ag?.pagamento_status === 'confirmado' ? 'Já pago' : elegivel.error });
     const slotStart = new Date(ag.horario_agendado);
@@ -9817,7 +9863,7 @@ app.patch("/api/admin/medico/:id/rejeitar", checkAdmin, async (req, res) => {
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
 
-registrarOnboardingEspecialistaV4(app, {pool,checkAdmin,medicoBloqueado});
+registrarOnboardingEspecialistaV4(app, {pool,checkAdmin,medicoBloqueado,sendMail:enviarAvisoOfertaV4,apiBaseUrl:process.env.API_URL||"https://triagem-api.onrender.com"});
 
 app.patch("/api/admin/medico/:id/mover-especialista", checkAdmin, async (req, res) => {
   const client = await pool.connect();
@@ -13489,7 +13535,7 @@ async function enviarEmailEspecialista({ to, subject, html }) {
 // ── Helper: verificar ownership ──────────────────────────────────────────────
 async function getConsultaEsp(id, especialistaId) {
   const { rows } = await pool.query(
-    `SELECT id, status, paciente_nome, paciente_email, modalidade, prontuario_texto
+    `SELECT id, status, paciente_nome, paciente_email, modalidade, prontuario_texto, v4_preco_config
        FROM agendamentos_especialistas
       WHERE id = $1 AND especialista_id = $2 AND pagamento_status = 'confirmado' LIMIT 1`,
     [id, especialistaId]
@@ -13625,12 +13671,11 @@ app.put('/api/especialista/consulta/:id/link_sessao', authEspecialista, async (r
     const id = parseInt(req.params.id, 10);
     const { link_sessao } = req.body || {};
     if (!id) return res.status(400).json({ ok: false, error: 'ID inválido' });
-    if(!v4VideoLiberado())return res.status(403).json({ok:false,error:'Videochamada em homologação'});
     if (!link_sessao || !/^https?:\/\//i.test(link_sessao.trim()))
       return res.status(400).json({ ok: false, error: 'Informe um link válido (https://)' });
     const consulta = await getConsultaEsp(id, req.especialistaId);
     if (!consulta) return res.status(404).json({ ok: false, error: 'Consulta não encontrada' });
-    if(consulta.modalidade!=='video')return res.status(409).json({ok:false,error:'Vídeo ainda não liberado para este atendimento'});
+    if(consulta.v4_preco_config&&(!v4VideoLiberado()||consulta.modalidade!=='video'))return res.status(409).json({ok:false,error:'Vídeo ainda não liberado para este atendimento'});
     await pool.query(
       `UPDATE agendamentos_especialistas SET link_sessao = $1 WHERE id = $2`,
       [link_sessao.trim(), id]
@@ -13776,7 +13821,7 @@ app.get('/api/especialista/chat/:consultaId', authEspecialista, async (req, res)
         ORDER BY created_at ASC`,
       [consultaId, desde]
     );
-    return res.json({ ok: true, mensagens: rows });
+    return res.json({ ok: true, mensagens: assinarAnexosV4(rows,consultaId) });
   } catch(e) { console.error('[CHAT-ESP GET]', e.message); return res.status(500).json({ ok: false, error: e.message }); }
 });
 
@@ -13789,12 +13834,13 @@ app.post('/api/especialista/chat/:consultaId', authEspecialista, async (req, res
     if (!texto?.trim()) return res.status(400).json({ ok: false, error: 'Texto obrigatório' });
     // Verifica pertencimento
     const { rows: check } = await pool.query(
-      `SELECT id FROM agendamentos_especialistas
+      `SELECT id,v4_solicitacao_id,status,horario_agendado FROM agendamentos_especialistas
         WHERE id = $1 AND especialista_id = $2 AND pagamento_status = 'confirmado'
         LIMIT 1`,
       [consultaId, req.especialistaId]
     );
     if (!check.length) return res.status(403).json({ ok: false, error: 'Acesso negado' });
+    if(!chatOfertaLiberado(check[0]))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
     const { rows } = await pool.query(
       `INSERT INTO consulta_mensagens (agendamento_id, autor, texto, agendamento_type)
        VALUES ($1, 'especialista', $2, 'especialista')
@@ -13814,12 +13860,19 @@ app.post('/api/especialista/chat/:consultaId/upload', authEspecialista, uploadCh
     if (!req.file) return res.status(400).json({ ok: false, error: 'Nenhum arquivo enviado' });
     // Verifica pertencimento
     const { rows: check } = await pool.query(
-      `SELECT id FROM agendamentos_especialistas
+      `SELECT id,v4_solicitacao_id,status,horario_agendado FROM agendamentos_especialistas
         WHERE id = $1 AND especialista_id = $2 AND pagamento_status = 'confirmado'
         LIMIT 1`,
       [consultaId, req.especialistaId]
     );
     if (!check.length) return res.status(403).json({ ok: false, error: 'Acesso negado' });
+    if(!chatOfertaLiberado(check[0]))return res.status(409).json({ok:false,error:'Chat disponível no horário da consulta.'});
+    if(check[0].v4_solicitacao_id){
+      try{
+        const msg=await inserirAnexoV4(pool,{agendamentoId:consultaId,autor:'especialista',arquivo:req.file,texto:req.body.texto||''});
+        return res.json({ok:true,mensagem:assinarAnexosV4([msg],consultaId)[0]});
+      }catch(e){return res.status(e.status||503).json({ok:false,error:e.status?e.message:'Não foi possível salvar o documento.'});}
+    }
     const ext = req.file.originalname.split('.').pop().toLowerCase();
     const allowed = ['jpg','jpeg','png','gif','pdf'];
     if (!allowed.includes(ext)) return res.status(400).json({ ok: false, error: 'Tipo de arquivo não permitido' });
@@ -15346,12 +15399,19 @@ app.post("/webhook", async (req, res) => {
         const value = change.value;
         if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
         for (const message of value.messages || []) {
-          const input = julieMessageText(message);
-          if (!message.id || typeof input !== "string") continue;
+          let input = julieMessageText(message);
+          const isFlowSubmission = message.type === "interactive" && message.interactive?.type === "nfm_reply";
+          if (!message.id || (typeof input !== "string" && !isFlowSubmission)) continue;
           const from = julieTestNormalizePhone(message.from);
           if (!from) continue;
           const isTestSender = process.env.JULIE_TEST_MODE === "true" && from === allowed && process.env.JULIE_TEST_USE_PUBLIC !== "true";
           if (!isTestSender && !publicOn) continue;
+          // Clinical answers are accepted only from the owner's signed, active Flow pilot.
+          // Never copy Flow results into general reception or logs.
+          if (isFlowSubmission && !isTestSender) continue;
+          const flowResponse = isFlowSubmission ? parsePilotFlowResponse(message) : null;
+          if (isFlowSubmission && !flowResponse) continue;
+          if (isFlowSubmission) input = '__julie_flow_reply__';
           const consentCommand = isJulieOptOut(input) || isJulieOptIn(input);
           if (isTestSender && consentCommand &&
               !(input.trim().toLowerCase() === "sair" && String(julieTestStates.get(from) || "").startsWith("owner_"))) continue;
@@ -15372,7 +15432,8 @@ app.post("/webhook", async (req, res) => {
            // The owner's full test/admin simulator remains isolated from public traffic.
           // Public routing stays within reception and a separately allowlisted payment pilot; never call the owner simulator.
           let state;
-          const pilotReply = isTestSender ? julieQuizPilot(from,input,{allowed,enabled:true}) : null;
+          const pilotReply = isTestSender ? julieQuizPilot(from,input,{allowed,enabled:true,
+            flowId:process.env.JULIE_PILOT_FLOW_ID || '',renewFlowId:process.env.JULIE_RENEW_FLOW_ID || '',flowMode:process.env.JULIE_PILOT_FLOW_MODE || 'draft',flowResponse}) : null;
           if (pilotReply) {
             state = pilotReply;
           } else if (isTestSender) {
@@ -15419,6 +15480,20 @@ app.post("/webhook", async (req, res) => {
           const data = await response.json().catch(() => ({}));
           console.log(isTestSender ? "[JULIE_TEST] Send result" : "[JULIE_PUBLIC] Send result",
             { status: response.status, code: data.error?.code, subcode: data.error?.error_subcode, accepted: !!data.messages?.[0]?.id });
+          // Meta may deny draft Flows (e.g. integrity error 139000).
+          // Never leave the owner's synthetic pilot unanswered: use text instead.
+          // No public/patient fallback, real billing, or clinical changes.
+          if (isTestSender && state.interactive?.type === "flow" && (!response.ok || !data.messages?.[0]?.id)) {
+            const fallback = julieQuizPilot(from, 'julie_pilot_flow_unavailable', {allowed, enabled:true});
+            if (fallback?.reply) {
+              try {
+                await julieSendOfficial(message.from, {type:"text",text:{body:fallback.reply}});
+                console.info('[JULIE_TEST] Draft Flow refused; synthetic text fallback delivered', {flowCode:data.error?.code ?? null});
+              } catch (fallbackError) {
+                console.warn('[JULIE_TEST] Text fallback send failed', {name:fallbackError?.name || 'Error'});
+              }
+            }
+          }
           } finally { release(); if (julieTestLocks.get(from) === lock) julieTestLocks.delete(from); }
         }
       }

@@ -1,0 +1,145 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "RENOVACAO_UM",
+      "title": "Renovação 1/3",
+      "sensitive": [
+        "medicamento"
+      ],
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextCaption",
+            "text": "SIMULAÇÃO: use apenas informações fictícias."
+          },
+          {
+            "type": "TextArea",
+            "name": "medicamento",
+            "label": "Medicamento fictício e dose",
+            "required": true
+          },
+          {
+            "type": "Footer",
+            "label": "Continuar",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "RENOVACAO_DOIS"
+              },
+              "payload": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "RENOVACAO_DOIS",
+      "title": "Renovação 2/3",
+      "sensitive": [
+        "mudanca"
+      ],
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextCaption",
+            "text": "SIMULAÇÃO: use apenas informações fictícias."
+          },
+          {
+            "type": "RadioButtonsGroup",
+            "name": "mudanca",
+            "label": "Houve mudança de dose?",
+            "required": true,
+            "data-source": [
+              {
+                "id": "nao",
+                "title": "Não"
+              },
+              {
+                "id": "sim",
+                "title": "Sim"
+              },
+              {
+                "id": "nao_sei",
+                "title": "Não sei"
+              }
+            ]
+          },
+          {
+            "type": "Footer",
+            "label": "Continuar",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "RENOVACAO_TRES"
+              },
+              "payload": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "RENOVACAO_TRES",
+      "title": "Renovação 3/3",
+      "terminal": true,
+      "sensitive": [
+        "efeitos",
+        "observacoes"
+      ],
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextCaption",
+            "text": "SIMULAÇÃO: use apenas informações fictícias."
+          },
+          {
+            "type": "RadioButtonsGroup",
+            "name": "efeitos",
+            "label": "Teve efeitos adversos?",
+            "required": true,
+            "data-source": [
+              {
+                "id": "nao",
+                "title": "Não"
+              },
+              {
+                "id": "sim",
+                "title": "Sim"
+              },
+              {
+                "id": "nao_sei",
+                "title": "Não sei"
+              }
+            ]
+          },
+          {
+            "type": "TextArea",
+            "name": "observacoes",
+            "label": "Observações (opcional)",
+            "required": false
+          },
+          {
+            "type": "Footer",
+            "label": "Enviar teste",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "tipo": "renovacao",
+                "medicamento": "${screen.RENOVACAO_UM.form.medicamento}",
+                "mudanca": "${screen.RENOVACAO_DOIS.form.mudanca}",
+                "efeitos": "${form.efeitos}",
+                "observacoes": "${form.observacoes}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
