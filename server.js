@@ -1,3 +1,4 @@
+import { registrarAgendaRealV4 } from './v4-agenda-real.js';
 import { criarGatewayOfertaV4 } from './v4-gateway-ofertas.js';
 import { migrarAnexosV4, inserirAnexoV4, anexosV4Assinados, registrarAnexosV4 } from './v4-anexos-privados.js';
 import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.js";
@@ -8985,7 +8986,7 @@ app.get('/api/admin/especialistas', checkAdmin, async (req, res) => {
   try {
 const { rows } = await pool.query(
       `SELECT id, nome, nome_exibicao, email, especialidade, crm, rqe, uf, valor_consulta,
-              foto_url, bio, disponibilidade, cpf_medico, data_nascimento_medico, ativo, visivel, created_at
+              foto_url, bio, disponibilidade, cpf_medico, data_nascimento_medico, ativo, visivel, created_at, (to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em, (to_jsonb(especialistas)->>'v4_convite_criado_em') AS v4_convite_criado_em, (senha_hash IS NOT NULL) AS credencial_criada
           FROM especialistas ORDER BY especialidade, id`
     );
     return res.json({ ok: true, especialistas: rows });
@@ -9088,6 +9089,7 @@ const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
   conflito:buscarConflitoAgenda,config:v4ConfigEspecialista,preco:precificarModalidade,
   sendMail:enviarAvisoOfertaV4,gateway:gatewayOfertaV4,confirmar:confirmarOfertaV4,enabled:v4OfertasEnabled});
 setInterval(()=>v4Ofertas.reconciliar().catch(()=>{}),60000).unref();
+registrarAgendaRealV4(app,{pool,authEspecialista,enabled:v4OfertasEnabled});
 
 // V4: login único com permissões calculadas no servidor, sem acessar filas pelo token especialista.
 // A identidade unificada é o e-mail validado + credencial da tabela correspondente.
@@ -9395,7 +9397,7 @@ app.get('/api/especialista/v4/consulta/:id/upgrade/status',authPaciente,async(re
 app.get('/api/especialista/me', authEspecialista, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, nome, nome_exibicao, especialidade, crm, rqe, uf, valor_consulta, foto_url, bio, ativo, disponibilidade, visivel
+      `SELECT id, nome, nome_exibicao, especialidade, crm, rqe, uf, valor_consulta, foto_url, bio, ativo, disponibilidade, visivel, ((to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL) AS v4_credenciado
          FROM especialistas WHERE id = $1`,
       [req.especialistaId]
     );
@@ -13541,7 +13543,7 @@ async function enviarEmailEspecialista({ to, subject, html }) {
 // ── Helper: verificar ownership ──────────────────────────────────────────────
 async function getConsultaEsp(id, especialistaId) {
   const { rows } = await pool.query(
-    `SELECT id, status, paciente_nome, paciente_email, modalidade, prontuario_texto, v4_preco_config
+    `SELECT id, status, paciente_nome, paciente_email, modalidade, prontuario_texto, v4_preco_config,v4_solicitacao_id,horario_agendado
        FROM agendamentos_especialistas
       WHERE id = $1 AND especialista_id = $2 AND pagamento_status = 'confirmado' LIMIT 1`,
     [id, especialistaId]
@@ -13716,6 +13718,7 @@ app.put('/api/especialista/consulta/:id/iniciar', authEspecialista, async (req, 
     if (!consulta) return res.status(404).json({ ok: false, error: 'Consulta não encontrada' });
     if (consulta.status === 'cancelada')
       return res.status(400).json({ ok: false, error: 'Consulta cancelada não pode ser iniciada' });
+    if(consulta.v4_solicitacao_id&&!chatOfertaLiberado(consulta))return res.status(409).json({ok:false,error:'Consulta disponível no horário agendado.'});
     await pool.query(
       `UPDATE agendamentos_especialistas SET status = 'em_andamento'
         WHERE id = $1 AND status NOT IN ('em_andamento','encerrada','cancelada')`,
