@@ -78,8 +78,9 @@ export function registrarOnboardingEspecialistaV4(app,{pool,checkAdmin,medicoBlo
   });
   app.patch('/api/admin/medico/:id/v4-vincular-especialista',admin,async(req,res)=>{
     if (!habilitado()) return res.status(503).json({ok:false,error:'Onboarding V4 ainda não liberado.'});
-    const data=validarVinculoV4(req.params.id,req.body);
-    if (!data) return res.status(400).json({ok:false,error:'Informe a especialidade, CRM, UF e RQE confirmados no CFM.'});
+    const {contrato_assinado,...registro}=req.body||{};
+    const data=validarVinculoV4(req.params.id,registro);
+    if (!data||contrato_assinado!==true) return res.status(400).json({ok:false,error:'Confira contrato assinado e especialidade, CRM, UF e RQE confirmados no CFM.'});
     let client;
     let inTransaction = false;
     async function reject(code,error) { await client.query('ROLLBACK'); inTransaction=false; return res.status(code).json({ok:false,error}); }

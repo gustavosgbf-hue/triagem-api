@@ -32,7 +32,7 @@ async function fixture({enabled=true,medPatch={},existing=null}={}) {
   registrarOnboardingEspecialistaV4(app,{pool,checkAdmin:(req,res,next)=>req.get('x-admin-password')==='test'?next():res.sendStatus(403),medicoBloqueado:()=>false,env:{ESPECIALISTAS_V4_ONBOARDING_LIBERADO:enabled?'1':'0'}});
   const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   const base='http://127.0.0.1:'+server.address().port;
-  const patch=(data=body,auth=true)=>fetch(base+'/api/admin/medico/1/v4-vincular-especialista',{method:'PATCH',headers:{'Content-Type':'application/json',...(auth?{'x-admin-password':'test'}:{})},body:JSON.stringify(data)});
+  const patch=(data=body,auth=true)=>fetch(base+'/api/admin/medico/1/v4-vincular-especialista',{method:'PATCH',headers:{'Content-Type':'application/json',...(auth?{'x-admin-password':'test'}:{})},body:JSON.stringify({contrato_assinado:true,...data})});
   return {patch,queries,med,get esp(){return esp},close:()=>server.close()};
 }
 test('default gate fail closed; unauth no writes',async()=>{
@@ -44,6 +44,7 @@ test('default gate fail closed; unauth no writes',async()=>{
 });
 test('hidden profile with shared credentials and specialist-only access, idempotent',async()=>{
   const f=await fixture();try{
+    assert.equal((await f.patch({...body,contrato_assinado:false})).status,400);
     assert.equal((await f.patch()).status,200);
     assert.equal(f.med.status,'vinculado_v4_especialista');
     assert.equal(f.med.ativo,false);
