@@ -8,9 +8,9 @@ import { fileURLToPath } from "url";
 import { timingSafeEqual } from "crypto";
 import { calcularMargemConsulta, lerTaxasMargem } from "./margem-consulta.js";
 
-export const CANAIS_PAGOS = ["google_ads", "microsoft_ads", "meta_ads"];
+export const CANAIS_PAGOS = ["google_ads", "microsoft_ads", "meta_ads", "apple_search_ads"];
 export const ROTULO_CANAL = {
-  google_ads: "Google Ads", microsoft_ads: "Microsoft Ads", meta_ads: "Meta Ads",
+  google_ads: "Google Ads", microsoft_ads: "Microsoft Ads", meta_ads: "Meta Ads", apple_search_ads: "Apple Search Ads",
   app: "Aplicativo", referencia: "Indicação e IA", organico: "Orgânico e direto",
   google_clique_antigo: "Google (clique já usado)"
 };
@@ -35,6 +35,7 @@ export function classificarCanal(at) {
   const pago = /^(cpc|ppc|paid|paid_social|paidsocial|ads?|cpm)$/.test(meio);
   if (/[?&]msclkid=/i.test(landing) || toque.msclkid || ((fonte === "bing" || fonte === "microsoft") && pago)) return "microsoft_ads";
   if ((["facebook", "fb", "instagram", "ig", "meta"].includes(fonte) && pago) || /[?&]fbclid=/i.test(landing) && pago) return "meta_ads";
+  if (fonte === "apple_search_ads" && pago) return "apple_search_ads";
   if (/[?&](gclid|gbraid|wbraid)=/i.test(landing) || (fonte === "google" && pago)) return "google_ads";
   const origem = minusc(at?.origem_plataforma);
   if (["ios", "android", "app_desconhecido"].includes(origem) || origem.startsWith("app")) return "app";

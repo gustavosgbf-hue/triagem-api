@@ -16,6 +16,7 @@ test("canal por último clique", () => {
   assert.equal(classificarCanal({ ads_gclid: "abc" }), "google_ads");
   assert.equal(classificarCanal({ ads_last_touch: { landing_url: "https://x/?msclkid=1" } }), "microsoft_ads");
   assert.equal(classificarCanal({ ads_utm: { utm_source: "facebook", utm_medium: "paid_social" } }), "meta_ads");
+  assert.equal(classificarCanal({ ads_utm: { utm_source: "apple_search_ads", utm_medium: "cpc" } }), "apple_search_ads");
   assert.equal(classificarCanal({ ads_last_touch: '{"landing_url":"https://x/?fbclid=1"}' }), "organico");
   assert.equal(classificarCanal({ origem_plataforma: "ios" }), "app");
   assert.equal(classificarCanal({ ads_utm: { utm_source: "chatgpt.com" } }), "referencia");
