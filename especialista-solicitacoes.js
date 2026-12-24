@@ -1,7 +1,7 @@
 import rateLimit from 'express-rate-limit';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const SPECIALTIES = new Set(['endocrinologia', 'psiquiatria']);
+const SPECIALTIES = new Set(['endocrinologia', 'psiquiatria', 'ginecologia']);
 const MODALITIES = new Set(['chat', 'video']);
 const PREFERENCES = new Set(['manha', 'tarde', 'noite', 'qualquer']);
 const STATUSES = new Set(['pendente', 'em_contato', 'encerrada']);
@@ -38,7 +38,7 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
     if (!schemaPromise) schemaPromise = pool.query(`
       CREATE TABLE IF NOT EXISTS solicitacoes_especialistas (
         id UUID PRIMARY KEY,
-        especialidade TEXT NOT NULL CHECK (especialidade IN ('endocrinologia','psiquiatria')),
+        especialidade TEXT NOT NULL CHECK (especialidade IN ('endocrinologia','psiquiatria','ginecologia')),
         modalidade TEXT NOT NULL CHECK (modalidade IN ('chat','video')),
         nome VARCHAR(120) NOT NULL,
         contato VARCHAR(254) NOT NULL,
@@ -48,7 +48,29 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
         notificacao_status TEXT NOT NULL DEFAULT 'pendente' CHECK (notificacao_status IN ('pendente','enviada','falha')),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
+      );
+      DO $migration$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid='solicitacoes_especialistas'::regclass
+            AND conname='solicitacoes_especialistas_especialidade_check'
+            AND pg_get_constraintdef(oid) NOT LIKE '%ginecologia%'
+        ) THEN
+          LOCK TABLE solicitacoes_especialistas IN ACCESS EXCLUSIVE MODE;
+          IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid='solicitacoes_especialistas'::regclass
+              AND conname='solicitacoes_especialistas_especialidade_check'
+              AND pg_get_constraintdef(oid) NOT LIKE '%ginecologia%'
+          ) THEN
+            ALTER TABLE solicitacoes_especialistas
+              DROP CONSTRAINT solicitacoes_especialistas_especialidade_check,
+              ADD CONSTRAINT solicitacoes_especialistas_especialidade_check
+                CHECK (especialidade IN ('endocrinologia','psiquiatria','ginecologia'));
+          END IF;
+        END IF;
+      END $migration$;
     `).catch(err => { schemaPromise = null; throw err; });
     return schemaPromise;
   }

@@ -6,6 +6,8 @@ const id='1d9abc23-1234-4abc-89ab-123456789abc';
 const body={request_id:id,especialidade:'psiquiatria',modalidade:'chat',nome:'Pessoa Teste',contato:'teste@example.invalid',preferencia:'manha',consentimento:true};
 test('strict validation; no free clinical data',()=>{
   assert.ok(validateRequest(body));
+  assert.equal(validateRequest({...body,especialidade:'ginecologia'}).especialidade,'ginecologia');
+  assert.equal(validateRequest({...body,especialidade:'cardiologia'}),null);
   assert.equal(validateRequest({...body,contato:'(98) 99999-1234'}).contato, '+5598999991234');
   for (const invalid of [{nome:'<script>'},{nome:'\n'},{contato:'invalid'},{consentimento:false},{preferencia:'segunda'},{modalidade:'presencial'},{request_id:'bad'},{sintoma:'bad'}]) assert.equal(validateRequest({...body,...invalid}),null);
 });
@@ -69,5 +71,16 @@ test('email failure remains recorded; repeated submission never sends another em
 test('DB error never returns success or sends',async()=>{
   const f=await fixture({dbFailure:true}); try {
     assert.equal((await f.post(body)).status,503); assert.equal(f.sent.length,0);
+  } finally {f.close();}
+});
+
+test('gynaecology request uses the same no-payment flow and private admin alert',async()=>{
+  const f=await fixture();try {
+    const r=await f.post({...body,especialidade:'ginecologia'});
+    assert.equal(r.status,200);
+    assert.equal(f.rows.get(id).especialidade,'ginecologia');
+    assert.equal(f.rows.get(id).status,'pendente');
+    assert.equal(f.sent.length,1);
+    assert.ok(!JSON.stringify(f.sent[0]).includes('ginecologia'));
   } finally {f.close();}
 });
