@@ -182,6 +182,12 @@ const adsAttributionSchemaReady = pool.query(`
     captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+  ALTER TABLE app_attributions ADD COLUMN IF NOT EXISTS apple_org_id BIGINT;
+  ALTER TABLE app_attributions ADD COLUMN IF NOT EXISTS apple_campaign_id BIGINT;
+  ALTER TABLE app_attributions ADD COLUMN IF NOT EXISTS apple_adgroup_id BIGINT;
+  ALTER TABLE app_attributions ADD COLUMN IF NOT EXISTS apple_keyword_id BIGINT;
+  ALTER TABLE app_attributions ADD COLUMN IF NOT EXISTS apple_country TEXT;
+  ALTER TABLE app_attributions ADD COLUMN IF NOT EXISTS apple_attributed BOOLEAN;
   CREATE INDEX IF NOT EXISTS idx_app_attributions_attribution
     ON app_attributions (attribution_id);
   CREATE INDEX IF NOT EXISTS idx_app_attributions_atendimento
@@ -615,6 +621,69 @@ app.post("/api/tracking/app-event", rlAttribution, async (req, res) => {
 
 // Pedido de avaliação e de permissão de avisos no app (iOS e Android). Ver retencao-app.js.
 registrarRotaRetencao(app, { pool, rateLimiter: rlAttribution, sha256Hex, schemaReady: adsAttributionSchemaReady });
+
+// Apple Search Ads attribution: o token AdServices é validado diretamente com a Apple.
+// Nunca registrar ou devolver o token; armazenar apenas os campos agregados de campanha.
+app.post("/api/tracking/apple-search-ads", rlAttribution, async (req, res) => {
+  try {
+    const body = trackingBody(req.body);
+    const installId = trackingId(body.install_id);
+    const token = typeof body.attribution_token === "string" ? body.attribution_token.trim() : "";
+    if (!installId || !/^ios_[a-zA-Z0-9_-]{12,120}$/.test(installId)) {
+      return res.status(400).json({ ok: false, error: "install_id_invalido" });
+    }
+    if (!token || token.length > 12000 || !/^[A-Za-z0-9._~-]+$/.test(token)) {
+      return res.status(400).json({ ok: false, error: "attribution_token_invalido" });
+    }
+    await adsAttributionSchemaReady;
+    const appleResponse = await fetch("https://api-adservices.apple.com/api/v1/", {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!appleResponse.ok) {
+      console.warn("[APPLE-ADS] Apple attribution verification rejected", { status: appleResponse.status });
+      return res.status(422).json({ ok: false, error: "apple_attribution_nao_confirmada" });
+    }
+    const apple = await appleResponse.json();
+    const attributed = apple?.attribution === true;
+    const campaignId = Number.isSafeInteger(Number(apple?.campaignId)) && Number(apple.campaignId) > 0 ? Number(apple.campaignId) : null;
+    const adGroupId = Number.isSafeInteger(Number(apple?.adGroupId)) && Number(apple.adGroupId) > 0 ? Number(apple.adGroupId) : null;
+    const keywordId = Number.isSafeInteger(Number(apple?.keywordId)) && Number(apple.keywordId) > 0 ? Number(apple.keywordId) : null;
+    const orgId = Number.isSafeInteger(Number(apple?.orgId)) && Number(apple.orgId) > 0 ? Number(apple.orgId) : null;
+    const campaign = campaignId ? `Apple Search Ads campaign ${campaignId}` : "Apple Search Ads (campaign unavailable)";
+    const capturedAt = new Date().toISOString();
+    await pool.query(
+      `INSERT INTO app_attributions (
+        install_id,attribution_id,platform,package_name,utm_source,utm_medium,utm_campaign,
+        apple_org_id,apple_campaign_id,apple_adgroup_id,apple_keyword_id,apple_country,apple_attributed,captured_at,updated_at
+      ) VALUES ($1,$2,'ios','com.consultaja24h.app',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
+      ON CONFLICT (install_id) DO UPDATE SET
+        attribution_id=COALESCE(app_attributions.attribution_id,EXCLUDED.attribution_id),
+        utm_source=COALESCE(app_attributions.utm_source,EXCLUDED.utm_source),
+        utm_medium=COALESCE(app_attributions.utm_medium,EXCLUDED.utm_medium),
+        utm_campaign=COALESCE(app_attributions.utm_campaign,EXCLUDED.utm_campaign),
+        apple_org_id=EXCLUDED.apple_org_id,apple_campaign_id=EXCLUDED.apple_campaign_id,
+        apple_adgroup_id=EXCLUDED.apple_adgroup_id,apple_keyword_id=EXCLUDED.apple_keyword_id,
+        apple_country=EXCLUDED.apple_country,apple_attributed=EXCLUDED.apple_attributed,updated_at=NOW()`,
+      [installId, campaignId ? `asa_${campaignId}` : `asa_unattributed_${installId.slice(-12)}`,
+       attributed ? "apple_search_ads" : "", attributed ? "cpc" : "", attributed ? campaign : "",
+       orgId, campaignId, adGroupId, keywordId, limitarTexto(apple?.countryOrRegion, 8) || null, attributed, capturedAt]
+    );
+    const attribution = {
+      install_id: installId,
+      attribution_id: campaignId ? `asa_${campaignId}` : `asa_unattributed_${installId.slice(-12)}`,
+      utm_source: attributed ? "apple_search_ads" : "app_store",
+      utm_medium: attributed ? "cpc" : "organic",
+      utm_campaign: campaign,
+      utm_content: adGroupId ? `adgroup_${adGroupId}` : undefined,
+      captured_at: capturedAt,
+    };
+    return res.json({ ok: true, attributed, attribution, details: { campaign_id: campaignId, adgroup_id: adGroupId, keyword_id: keywordId } });
+  } catch (e) {
+    console.warn("[APPLE-ADS] Attribution verification failed", { name: e?.name || "Error" });
+    return res.status(400).json({ ok: false, error: "apple_attribution_indisponivel" });
+  }
+});
 
 app.post("/api/tracking/app-install", rlAttribution, async (req, res) => {
   try {
