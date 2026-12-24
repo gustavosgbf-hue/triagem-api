@@ -44,7 +44,12 @@ export function makeOwnerGateways({stripe,stripeLive=false,pagbankToken,customer
  const stripeReady=()=>Boolean(stripe && stripeLive);
  async function pb(path,opts={}){
   const res=await fetcher('https://api.pagseguro.com'+path,{...opts,headers:{Authorization:'Bearer '+pagbankToken,Accept:'application/json','Content-Type':'application/json',...opts.headers},signal:AbortSignal.timeout(12000)});
-  if(!res.ok)throw Error('gateway_uncertain');return res.json();
+  if(!res.ok){
+    const body=await res.json().catch(()=>({}));
+    const codes=(Array.isArray(body.error_messages)?body.error_messages:[]).map(e=>String(e.code||'')).filter(code=>/^[A-Za-z0-9_]{1,40}$/.test(code)).slice(0,4);
+    throw Error('pagbank_http_'+res.status+(codes.length?'_'+codes.join('_'):''));
+  }
+  return res.json();
  }
  return {
   ready:(m,payer)=>m==='pix'?pixReady(payer):m==='cartao'&&stripeReady(),
@@ -53,10 +58,11 @@ export function makeOwnerGateways({stripe,stripeLive=false,pagbankToken,customer
    const ref=pref(row.id),amount=row.amount;
    if(row.method==='pix'){
     if(!pixReady(payer))throw Error('pix_not_ready');
-    const expiresAt=new Date(clock()+30*60000);
-    const order=await pb('/orders',{method:'POST',headers:{'x-idempotency-key':row.id},body:JSON.stringify({reference_id:ref,customer:payer,items:[{name:'Teste financeiro Julie — '+row.kind,quantity:1,unit_amount:amount}],qr_codes:[{amount:{value:amount},expiration_date:expiracaoPixFortaleza(30,clock())}]})});
+    const createdMs=row.created_at?new Date(row.created_at).getTime():clock();
+    const expiresAt=new Date(createdMs+30*60000);
+    const order=await pb('/orders',{method:'POST',headers:{'x-idempotency-key':row.id},body:JSON.stringify({reference_id:ref,customer:payer,items:[{name:'Teste financeiro Julie — '+row.kind,quantity:1,unit_amount:amount}],qr_codes:[{amount:{value:amount},expiration_date:expiracaoPixFortaleza(30,createdMs)}]})});
     const qr=order.qr_codes?.[0];
-    if(!safeID.test(order.id||'')||order.reference_id!==ref||valorPedidoPagBankCentavos(order)!==amount||typeof qr?.text!=='string'||qr.text.length<20||qr.text.length>900)throw Error('pix_invalid_response');
+    if(!safeID.test(order.id||'')||order.reference_id!==ref||valorPedidoPagBankCentavos(order)!==amount||typeof qr?.text!=='string'||qr.text.length<20||qr.text.length>900)throw Error('pix_invalid_response_'+[safeID.test(order.id||''),order.reference_id===ref,valorPedidoPagBankCentavos(order)===amount,typeof qr?.text==='string'].map(Number).join(''));
     return {providerId:order.id,code:qr.text,expiresAt};
    }
    if(!stripeReady())throw Error('stripe_not_ready');
@@ -87,7 +93,7 @@ export function makeOwnerGateways({stripe,stripeLive=false,pagbankToken,customer
 
 export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify,clock=Date.now}){
  let init;let busy=false;let pendingConsent=null;let pendingIdentity=null;
- const state=()=>{if(!init)init=(async()=>{await pool.query(schema);await pool.query(activeIndex)})().catch(e=>{init=null;throw e});return init;};
+ const state=()=>{if(!init)init=(async()=>{await pool.query(schema);await pool.query('ALTER TABLE julie_owner_payments ADD COLUMN IF NOT EXISTS last_error text');await pool.query(activeIndex)})().catch(e=>{init=null;throw e});return init;};
  const scope=phone=>ownerPaymentEnabled({enabled,owner,phone,ownerMode:true});
  async function recent(phone){return (await pool.query('SELECT * FROM julie_owner_payments WHERE owner_phone=$1 ORDER BY created_at DESC LIMIT 1',[phone])).rows[0];}
  async function active(phone){return (await pool.query("SELECT * FROM julie_owner_payments WHERE owner_phone=$1 AND status IN ('creating','uncertain','pending') ORDER BY created_at DESC LIMIT 1",[phone])).rows[0];}
@@ -124,8 +130,14 @@ export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify
  async function handle(phone,input,eventId,ownerMode){
   if(!ownerPaymentEnabled({enabled,owner,phone,ownerMode}))return null;
   const t=norm(input);
-  if(!['teste julie real','teste pagamento julie','verificar pagamento real'].includes(t)&&!t.startsWith('julie_real_')&&!t.startsWith('dados piloto '))return null;
+  if(!['teste julie real','teste pagamento julie','verificar pagamento real'].includes(t)&&!t.startsWith('julie_real_')&&!t.startsWith('dados piloto ')&&!pendingIdentity&&t!=='repetir pix real')return null;
   await state();
+  if(t==='repetir pix real'){
+    const existing=await active(phone);
+    if(!existing||existing.method!=='pix'||existing.status!=='uncertain'||existing.provider_id||clock()-new Date(existing.created_at).getTime()>29*60000)return {reply:'Não há tentativa incerta de Pix recuperável dentro do prazo. Não vou criar outra cobrança.'};
+    pendingConsent=null;pendingIdentity={kind:existing.kind,until:clock()+5*60000,recoverId:existing.id};
+    return {reply:'Vou recuperar a mesma tentativa, com a mesma chave de idempotência. Envie novamente nome completo, CPF e e-mail do próprio pagador para confirmar. Nenhuma nova referência será criada.'};
+  }
   if(['teste julie real','teste pagamento julie','julie_real_menu'].includes(t)){
    pendingConsent=null;pendingIdentity=null;const existing=await active(phone);return existing?describe(existing):menu();
   }
@@ -144,28 +156,42 @@ export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify
     if(!gateways.ready(choice[2]))return {reply:'Gateway não configurado. Nenhuma cobrança foi criada.'};
     const nonce=randomUUID();pendingConsent={nonce,kind:choice[1],method:choice[2],until:clock()+5*60000};return consent(choice[1],choice[2],nonce);
   }
-  if(t.startsWith('dados piloto ')){
+  if(t.startsWith('dados piloto ')||pendingIdentity){
     if(!pendingIdentity||clock()>pendingIdentity.until){pendingIdentity=null;return {reply:'Solicitação expirada. Envie TESTE JULIE REAL novamente.'};}
-    const fields=String(input).trim().slice(13).split('|').map(x=>x.trim());
-    if(fields.length!==3||fields[0].length>120||fields[2].length>150)return {reply:'Formato incompleto. Use DADOS PILOTO Nome | CPF | e-mail.'};
-    const payer={name:fields[0],tax_id:fields[1].replace(/[^0-9]/g,''),email:fields[2]};
+    const value=String(input).trim().replace(/^dados piloto\s+/i,'');
+    const cpfs=[...value.matchAll(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g)];
+    const emails=[...value.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)];
+    if(cpfs.length!==1||emails.length!==1)return {reply:'Preciso de nome completo, CPF e e-mail do próprio pagador. Pode mandar em linhas separadas.'};
+    const name=value.replace(cpfs[0][0],' ').replace(emails[0][0],' ').replace(/\b(nome completo|nome|cpf|e-mail|email)\b\s*:?/gi,' ').replace(/[|,:;]+/g,' ').replace(/\s+/g,' ').trim();
+    if(name.length<3||name.length>120||emails[0][0].length>150)return {reply:'Confira os dados do pagador. Nenhuma cobrança foi criada.'};
+    const payer={name,tax_id:cpfs[0][0].replace(/[^0-9]/g,''),email:emails[0][0]};
     if(!gateways.ready('pix',payer))return {reply:'Confira seus próprios dados de pagador. Nenhuma cobrança foi criada.'};
-    const kind=pendingIdentity.kind,nonce=randomUUID();pendingIdentity=null;pendingConsent={nonce,kind,method:'pix',payer,until:clock()+5*60000};return consent(kind,'pix',nonce);
+    const kind=pendingIdentity.kind,recoverId=pendingIdentity.recoverId,nonce=randomUUID();pendingIdentity=null;pendingConsent={nonce,kind,method:'pix',payer,recoverId,until:clock()+5*60000};return consent(kind,'pix',nonce);
   }
   const confirm=/^julie_real_confirm_(consulta|renovacao)_(pix|cartao)_([0-9a-f-]{36})$/.exec(t);if(!confirm||typeof eventId!=='string'||!eventId||eventId.length>300)return null;
   if(!pendingConsent||pendingConsent.nonce!==confirm[3]||pendingConsent.kind!==confirm[1]||pendingConsent.method!==confirm[2]||clock()>pendingConsent.until){
     const existing=await active(phone);return existing?describe(existing):{reply:'Confirmação expirada. Envie TESTE JULIE REAL para iniciar novamente.'};
   }
-  const payer=pendingConsent.payer;pendingConsent=null;
+  const payer=pendingConsent.payer,recoverId=pendingConsent.recoverId;pendingConsent=null;
   if(!gateways.ready(confirm[2],payer))return {reply:'Gateway não configurado para este piloto. Nenhuma cobrança foi criada.'};
-  const r=await reserve(phone,eventId,confirm[1],confirm[2]);
+  let r;
+  if(recoverId){
+    const recovered=(await pool.query("UPDATE julie_owner_payments SET status='creating' WHERE id=$1 AND owner_phone=$2 AND method='pix' AND status='uncertain' AND provider_id IS NULL AND created_at>now()-interval '29 minutes' RETURNING *",[recoverId,phone])).rows[0];
+    if(!recovered)return {reply:'Essa tentativa não pode mais ser recuperada sem verificar o gateway. Nenhum novo pedido criado.'};
+    r={row:recovered,created:true};
+  }else r=await reserve(phone,eventId,confirm[1],confirm[2]);
   if(r.limit)return {reply:'Limite de dois testes financeiros em 24 horas atingido.'};
   if(!r.created)return describe(r.row);
   try{
    const p=await gateways.create(r.row,payer);
    const row=(await pool.query("UPDATE julie_owner_payments SET provider_id=$2,checkout_url=$3,pix_code=$4,expires_at=$5,status='pending' WHERE id=$1 AND status='creating' RETURNING *",[r.row.id,p.providerId,p.url||null,p.code||null,p.expiresAt])).rows[0];
    return describe(row);
-  }catch(e){await pool.query("UPDATE julie_owner_payments SET status='uncertain' WHERE id=$1 AND status='creating'",[r.row.id]).catch(()=>{});return {reply:uncertain};}
+  }catch(e){
+    const raw=String(e?.message||'');const diagnostic=/^(pagbank_http_[0-9]{3}(?:_[A-Za-z0-9_]{1,120})?|pix_invalid_response_[01]{4}|stripe_invalid_response|pix_not_ready|stripe_not_ready)$/.test(raw)?raw:'gateway_unknown';
+    console.warn('[JULIE_OWNER_PAYMENT] creation failed',{method:r.row.method,diagnostic});
+    await pool.query("UPDATE julie_owner_payments SET status='uncertain',last_error=$2 WHERE id=$1 AND status='creating'",[r.row.id,diagnostic]).catch(()=>{});
+    return {reply:uncertain+' Código: '+diagnostic};
+  }
  }
  async function qr(id){
   if(!enabled||!/^[0-9a-f-]{36}$/i.test(id))return null;await state();
