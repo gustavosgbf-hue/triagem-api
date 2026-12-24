@@ -57,29 +57,49 @@ export function alterarSandboxModalidades(row,b,now=Date.now()){
  return r;
 }
 const weekdays=['domingo','segunda','terca','quarta','quinta','sexta','sabado'];
-const weekday=n=>weekdays.indexOf(n);
+const dayName='(?:domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:-feira)?';
+const weekday=n=>weekdays.indexOf(n.replace(/-feira$/,''));
 function nextNamed(start,name){
  const offset=(weekday(name)-new Date(start+12*3600000).getUTCDay()+7)%7;
  return start+offset*D;
 }
 function hh(h,m){return String(Number(h)).padStart(2,'0')+':'+String(Number(m||0)).padStart(2,'0');}
-// Safe deterministic interpretation for weekday ranges and explicit modality/time.
+// Explicit weekday groups are resolved by the calendar, never by an LLM.
+// "terça e quarta" is a list, "terça a quinta" is an inclusive range.
 // Every nonseparator part of the original text must be consumed.
 export function interpretarDiasModalidades(text,hoje){
  const s=norm(text),start=dateTs(hoje);if(!Number.isFinite(start))return null;
- const w='(domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:-feira)?';
- const rx=new RegExp(w+'(?:\\s*(?:a|ate)\\s*'+w+')?\\s+(videochamada|video|chat)\\s*(?:das?|de)?\\s*(\\d{1,2})(?:[:h](\\d{2}))?\\s*(?:h|horas?)?\\s*(?:as|ate|a)\\s*(\\d{1,2})(?:[:h](\\d{2}))?\\s*(?:h|horas?)?','g');
+ const sep='(?:a|ate|e|,\\s*(?:e\\s+)?)';
+ const lista=dayName+'(?:\\s*'+sep+'\\s*'+dayName+')*';
+ const rx=new RegExp('(?:\\bde\\s+)?('+lista+')\\s+(videochamada|video|chat)\\s*(?:das?|de|entre)?\\s*(\\d{1,2})(?:[:h](\\d{2}))?\\s*(?:h|horas?)?\\s*(?:as|ate|a|e)\\s*(\\d{1,2})(?:[:h](\\d{2}))?\\s*(?:h|horas?)?','g');
  let cursor=start,last=0;const periodos=[];
  for(const m of s.matchAll(rx)){
   if(!/^[\s,;.]*(?:e\s+)?$/.test(s.slice(last,m.index)))return null;
   last=m.index+m[0].length;
-  const first=nextNamed(cursor,m[1]),end=m[2]?nextNamed(first,m[2]):first,modalidade=m[3]==='chat'?'chat':'video',inicio=hh(m[4],m[5]),fim=hh(m[6],m[7]);
-  if(end-first>6*D||periodos.length+(end-first)/D+1>14)return null;
-  for(let d=first;d<=end;d+=D)periodos.push({data:day(d),modalidade,inicio,fim});
-  cursor=end;
+  const tokens=[...m[1].matchAll(new RegExp(dayName,'g'))];
+  const modalidade=m[2]==='chat'?'chat':'video',inicio=hh(m[3],m[4]),fim=hh(m[5],m[6]);
+  let prev=nextNamed(cursor,tokens[0][0]);const datas=[prev];
+  for(let i=1;i<tokens.length;i++){
+   const before=tokens[i-1],cur=tokens[i],connector=m[1].slice(before.index+before[0].length,cur.index).trim();
+   const end=nextNamed(prev,cur[0]);
+   if(connector==='a'||connector==='ate'){
+    for(let d=prev+D;d<=end;d+=D)datas.push(d);
+   }else if(end!==prev)datas.push(end);
+   prev=end;
+  }
+  if(periodos.length+datas.length>14||datas.some(d=>d>start+90*D))return null;
+  for(const d of datas)periodos.push({data:day(d),modalidade,inicio,fim});
+  cursor=prev;
  }
  if(!periodos.length||!/^[\s,;.]*$/.test(s.slice(last)))return null;
  return {acao:'adicionar',periodos};
+}
+export function diasSemanaNoTexto(text){
+ return [...norm(text).matchAll(new RegExp('\\b'+dayName+'\\b','g'))].map(m=>m[0]);
+}
+export function proximaDataDiaSemana(nome,hoje){
+ const start=dateTs(hoje);
+ return Number.isFinite(start)&&weekday(nome)>=0?day(nextNamed(start,nome)):null;
 }
 export async function previewSandboxModalidades({body,row,interpretar,agora=Date.now()}){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['texto','data'].includes(k)))return bad('Informe apenas dias e horários.');
@@ -89,6 +109,8 @@ export async function previewSandboxModalidades({body,row,interpretar,agora=Date
  if(/\b(nao|sem|imediat[oa]|recorrente|recorrencia|toda[s]?|sempre|semanal|bloquear|fechar|remover|desbloquear|cancelar)\b/i.test(f))return bad('Crie horários concretos de chat ou vídeo de teste. Para repetir ou bloquear, use os controles da agenda.');
  let p=interpretarDiasModalidades(texto,day(agora)),origem='regra';
  if(!p){
+  // Never let model-generated calendar dates override explicitly named weekdays.
+  if(diasSemanaNoTexto(texto).length)return bad('Informe cada grupo de dias com modalidade e horas numéricas. Ex.: terça e quarta chat das 13 às 17, sexta vídeo das 17 às 19.');
   if(typeof interpretar!=='function')return bad('Assistente indisponível. Abra horários manualmente.',503);
   try{p=await interpretar({texto,data:body.data,hoje:day(agora)});if(typeof p==='string')p=JSON.parse(p.replace(/^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$/gi,''));origem='ia';}
   catch{return bad('Não foi possível interpretar. Tente dias e horas explícitos.',503);}

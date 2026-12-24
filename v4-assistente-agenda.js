@@ -1,4 +1,5 @@
 import {alterarAgendaComBloqueios} from './v4-agenda-real.js';
+import {diasSemanaNoTexto,proximaDataDiaSemana} from './v4-sandbox-modalidades.js';
 const D=86400000,MIN=60000;
 const diaBR=t=>new Date(t-3*3600000).toISOString().slice(0,10);
 const bad=(error,status=400)=>({ok:false,error,status});
@@ -16,6 +17,7 @@ export async function previewAssistenteAgenda({body,slots,config,interpretar,ago
  const norm=t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
  if(/@|\b(cpf|telefone|paciente|diagnostico|prontuario|receita|rg|email|e-mail)\b|\d{8,}/i.test(norm))return bad('Use apenas dias e horários, sem dados de pacientes.');
  if(/\b(video|videochamada|imediat[oa]|recorrente|recorrencia|toda[s]?|sempre|semanal|bloquear|fechar|remover|desbloquear|cancelar)\b/i.test(norm))return bad('Neste assistente, abra horários de chat para uma única data. Use os controles da agenda para bloquear ou repetir.');
+ const named=diasSemanaNoTexto(t);if(named.length>1)return bad('Neste assistente, informe um único dia.');
  if(typeof interpretar!=='function')return bad('Assistente indisponível no momento. Use os controles de horário.',503);
  let plan;
  try{
@@ -23,6 +25,7 @@ export async function previewAssistenteAgenda({body,slots,config,interpretar,ago
   if(typeof plan==='string')plan=JSON.parse(plan.replace(/^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$/gi,''));
  }catch{return bad('Não foi possível interpretar agora. Use um horário manual.',503);}
  if(!plan||typeof plan!=='object'||Array.isArray(plan)||plan.acao!=='adicionar'||Object.keys(plan).some(k=>!['acao','data','inicio','fim'].includes(k)))return bad('Não identifiquei um intervalo único. Tente “amanhã das 14 às 16”.');
+ if(named.length===1&&plan.data!==proximaDataDiaSemana(named[0],diaBR(agora)))return bad('O dia interpretado não corresponde ao dia da semana solicitado. Informe a data numérica.');
  const day=dateTs(plan.data),ini=minutos(plan.inicio),fim=minutos(plan.fim,true);
  if(!Number.isFinite(day)||!Number.isFinite(ini)||!Number.isFinite(fim)||ini>=fim||day+D<=agora||day>agora+90*D)return bad('O intervalo interpretado está fora da agenda.');
  const existing=new Set((slots||[]).slice(0,2000).map(s=>+new Date(s?.iso??s)));

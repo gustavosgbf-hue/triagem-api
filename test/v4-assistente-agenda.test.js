@@ -23,3 +23,9 @@ test('model adapter sends only scheduling instruction, bounded output, no patien
  let b;const f=montarInterpretadorAgenda({apiKey:'fixture-not-a-real-key',fetchImpl:async(_url,opt)=>{b=JSON.parse(opt.body);return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify(plan)}}]})}}});
  const result=await previewAssistenteAgenda({...input,interpretar:f});assert(result.ok);assert.equal(b.max_tokens,120);assert.equal(b.messages[1].content,body.texto);assert.equal(b.response_format.type,'json_object');
 });
+
+test('real chat assistant rejects LLM weekday substitution and accepts actual weekday',async()=>{
+ const b={...body,texto:'terça chat das 13 às 15'};
+ const wrong=await previewAssistenteAgenda({...input,body:b,interpretar:async()=>({...plan,data:'2026-12-27',inicio:'13:00',fim:'15:00'})});assert.equal(wrong.ok,false);
+ const right=await previewAssistenteAgenda({...input,body:b,interpretar:async()=>({...plan,data:'2026-12-29',inicio:'13:00',fim:'15:00'})});assert(right.ok);assert.equal(right.day,'2026-12-29');
+});

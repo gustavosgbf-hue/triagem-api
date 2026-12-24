@@ -33,8 +33,25 @@ test('whole batch fails on blocked date, past/invalid time, unknown modality or 
 });
 test('AI fallback validates concrete periods and respects limits; no sensitive data forwarded',async()=>{
  let req;const interpretar=montarInterpretadorSandbox({apiKey:'fixture',fetchImpl:async(_u,opt)=>{req=JSON.parse(opt.body);return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({acao:'adicionar',periodos:[{data:'2026-12-25',modalidade:'video',inicio:'10:00',fim:'11:00'},{data:'2026-12-26',modalidade:'chat',inicio:'14:00',fim:'15:00'}]})}}]})}}});
- const texto='amanhã vídeo entre dez e onze e sábado chat entre quatorze e quinze';
+ const texto='amanhã vídeo entre dez e onze e dia 26 chat entre quatorze e quinze';
  const result=await previewSandboxModalidades({body:{...body,texto},row:{},agora,interpretar});
  assert(result.ok);assert.equal(result.origem,'ia');assert.equal(result.horarios.length,4);assert.equal(req.messages[1].content,texto);
  assert.equal((await previewSandboxModalidades({body:{...body,texto},row:{},agora,interpretar:async()=>({acao:'adicionar',periodos:[{data:'2026-12-25',modalidade:'invalida',inicio:'10:00',fim:'11:00'}]})})).ok,false);
+});
+
+test('owner regression: weekday lists select Tuesday/Wednesday/Friday, never model-invented dates',async()=>{
+ let called=0;
+ const texto='terça e quarta chat das 13 as 17 e sexta video das 17 as 19';
+ const p=await previewSandboxModalidades({body:{...body,texto},row:{},agora,interpretar:async()=>{called++;throw Error('never');}});
+ assert(p.ok);assert.equal(called,0);assert.equal(p.origem,'regra');assert.equal(p.horarios.length,20);
+ const c=p.grupos.find(g=>g.modalidade==='chat'),v=p.grupos.find(g=>g.modalidade==='video');
+ assert.deepEqual([...new Set(c.horarios.map(day))],['2026-12-29','2026-12-30']);
+ assert.equal(c.horarios.length,16);assert.equal(c.horarios[0],'2026-12-29T16:00:00.000Z');
+ assert.deepEqual([...new Set(v.horarios.map(day))],['2027-01-01']);assert.equal(v.horarios.length,4);assert.equal(v.horarios[0],'2027-01-01T20:00:00.000Z');
+ for(const command of ['terça, quarta e sexta chat das 13 às 14','terça-feira, quarta-feira e sexta-feira chat das 13h às 14h','de terça a quinta chat das 13 às 14 e sexta vídeo das 17 às 19','sexta e segunda chat das 8 às 9']){
+  const q=await previewSandboxModalidades({body:{...body,texto:command},row:{},agora});assert(q.ok,command+' '+q.error);assert.equal(q.origem,'regra');
+ }
+ let model=0;
+ const q=await previewSandboxModalidades({body:{...body,texto:'terça de tarde e quarta depois'},row:{},agora,interpretar:async()=>{model++;return {acao:'adicionar',periodos:[{data:'2026-12-27',modalidade:'chat',inicio:'13:00',fim:'17:00'}]};}});
+ assert.equal(q.ok,false);assert.equal(model,0);
 });
