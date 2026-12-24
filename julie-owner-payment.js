@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {pixDisplayName} from './julie-pix-card.js';
 import {expiracaoPixFortaleza,valorPedidoPagBankCentavos} from './pagbank-verificacao.js';
 
 const plans={consulta:4990,renovacao:5990};
@@ -97,7 +98,7 @@ export function makeOwnerGateways({stripe,stripeLive=false,pagbankToken,customer
 
 export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify,clock=Date.now}){
  let init;let busy=false;let pendingConsent=null;let pendingIdentity=null;
- const state=()=>{if(!init)init=(async()=>{await pool.query(schema);await pool.query('ALTER TABLE julie_owner_payments ADD COLUMN IF NOT EXISTS last_error text');await pool.query(activeIndex)})().catch(e=>{init=null;throw e});return init;};
+ const state=()=>{if(!init)init=(async()=>{await pool.query(schema);await pool.query('ALTER TABLE julie_owner_payments ADD COLUMN IF NOT EXISTS last_error text');await pool.query('ALTER TABLE julie_owner_payments ADD COLUMN IF NOT EXISTS payer_first_name text');await pool.query(activeIndex)})().catch(e=>{init=null;throw e});return init;};
  const scope=phone=>ownerPaymentEnabled({enabled,owner,phone,ownerMode:true});
  async function recent(phone){return (await pool.query('SELECT * FROM julie_owner_payments WHERE owner_phone=$1 ORDER BY created_at DESC LIMIT 1',[phone])).rows[0];}
  async function active(phone){return (await pool.query("SELECT * FROM julie_owner_payments WHERE owner_phone=$1 AND status IN ('creating','uncertain','pending') ORDER BY created_at DESC LIMIT 1",[phone])).rows[0];}
@@ -188,7 +189,7 @@ export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify
   if(!r.created)return describe(r.row);
   try{
    const p=await gateways.create(r.row,payer);
-   const row=(await pool.query("UPDATE julie_owner_payments SET provider_id=$2,checkout_url=$3,pix_code=$4,expires_at=$5,status='pending' WHERE id=$1 AND status='creating' RETURNING *",[r.row.id,p.providerId,p.url||null,p.code||null,p.expiresAt])).rows[0];
+   const row=(await pool.query("UPDATE julie_owner_payments SET provider_id=$2,checkout_url=$3,pix_code=$4,expires_at=$5,payer_first_name=$6,status='pending' WHERE id=$1 AND status='creating' RETURNING *",[r.row.id,p.providerId,p.url||null,p.code||null,p.expiresAt,pixDisplayName(payer?.name)||null])).rows[0];
    return describe(row);
   }catch(e){
     const raw=String(e?.message||'');const diagnostic=/^(pagbank_http_[0-9]{3}(?:_[A-Za-z0-9_]{1,120})?|pix_invalid_response_[01]{4}|stripe_invalid_response|pix_not_ready|stripe_not_ready)$/.test(raw)?raw:'gateway_unknown';
@@ -197,11 +198,12 @@ export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify
     return {reply:uncertain+' Código: '+diagnostic};
   }
  }
- async function qr(id){
+ async function qrDetails(id){
   if(!enabled||!/^[0-9a-f-]{36}$/i.test(id))return null;await state();
-  const row=(await pool.query("SELECT pix_code FROM julie_owner_payments WHERE owner_phone=$1 AND id=$2 AND method='pix' AND status='pending' AND expires_at>now()",[owner,id])).rows[0];
-  return row?.pix_code||null;
+  const row=(await pool.query("SELECT pix_code,kind,amount,expires_at,payer_first_name FROM julie_owner_payments WHERE owner_phone=$1 AND id=$2 AND method='pix' AND status='pending' AND expires_at>now()",[owner,id])).rows[0];
+  return row?.pix_code?{code:row.pix_code,kind:row.kind,amount:row.amount,expiresAt:row.expires_at,firstName:row.payer_first_name}:null;
  }
+ async function qr(id){return (await qrDetails(id))?.code||null;}
  async function tick(){
   if(!enabled||!scope(owner)||busy)return; if(pendingConsent && clock()>pendingConsent.until)pendingConsent=null;if(pendingIdentity && clock()>pendingIdentity.until)pendingIdentity=null;busy=true;
   try{
@@ -216,5 +218,5 @@ export function makeOwnerPaymentPilot({pool,enabled,owner,gateways,qrLink,notify
    }
   }finally{busy=false;}
  }
- return {handle,qr,tick};
+ return {handle,qr,qrDetails,tick};
 }
