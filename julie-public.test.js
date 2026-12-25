@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {publicJulieReply,createJuliePublicReception,JULIE_PUBLIC_LINKS,specialistIntent,specialistReply,julieManualEchoes} from "./julie-public.js";
+import {publicJulieReply,createJuliePublicReception,JULIE_PUBLIC_LINKS,specialistIntent,specialistReply,julieManualEchoes,JULIE_RECEPTION_IDLE_MS} from "./julie-public.js";
 
 test("public menu uses genuine WhatsApp buttons and contains no test message or Render",()=>{
  const r=publicJulieReply("Oi");
@@ -71,13 +71,14 @@ test("public specialist search uses current DB snapshot, remembers context and r
  const pool={async query(sql,p=[]) {
   calls.push(sql);
   if(sql.startsWith("INSERT INTO julie_public_reception(phone_key)")) {
-   if(!rows.has(p[0])) rows.set(p[0],{paused:false,window_started_at:new Date(),reply_count:0,last_specialty:null,greeted:false});
+   if(!rows.has(p[0])) rows.set(p[0],{paused:false,window_started_at:new Date(),reply_count:0,last_specialty:null,greeted:false,updated_at:new Date()});
   } else if(sql.startsWith("SELECT paused,")) return {rows:[rows.get(p[0])]};
+  else if(sql.startsWith("UPDATE julie_public_reception SET updated_at")) { rows.get(p[0]).updated_at=new Date(); }
   else if(sql.startsWith("UPDATE julie_public_reception")) {
-    const row=rows.get(p[0]);row.paused=p[1];row.greeted=true;row.reply_count=p[2]?1:row.reply_count+1;
+    const row=rows.get(p[0]);row.paused=p[1];row.updated_at=new Date();row.greeted=true;row.reply_count=p[2]?1:row.reply_count+1;
     if(p[2])row.window_started_at=new Date();
-    if(p[4])row.last_specialty=null;
-    else if(p[3])row.last_specialty=p[3];
+    if(p[3])row.last_specialty=p[3];
+    else if(p[4])row.last_specialty=null;
   }
   return {rows:[],rowCount:1};
  }};
@@ -128,4 +129,33 @@ test("staff takeover is persisted per recipient and old echoes cannot overwrite 
  assert.match(q.sql,/ON CONFLICT\(phone_key\) DO UPDATE SET paused=true,greeted=true/);
  assert.match(q.sql,/last_control_at < EXCLUDED.last_control_at/);
  assert.deepEqual(q.p,["synthetic",123456]);
+});
+
+
+test("receives again after 24h of inactivity, not at midnight or during silent interaction",async()=>{
+ const row={paused:false,window_started_at:new Date(Date.now()-JULIE_RECEPTION_IDLE_MS-1000),reply_count:0,last_specialty:"cardiologia",greeted:true,updated_at:new Date(Date.now()-JULIE_RECEPTION_IDLE_MS+60000)};
+ const calls=[];
+ const pool={async query(sql,p=[]) {
+   calls.push(sql);
+   if(sql.startsWith("SELECT paused,")) return {rows:[row]};
+   if(sql.startsWith("UPDATE julie_public_reception SET updated_at")) row.updated_at=new Date();
+   else if(sql.startsWith("UPDATE julie_public_reception")) {
+     row.updated_at=new Date();row.greeted=true;row.paused=p[1];
+     if(p[3])row.last_specialty=p[3];else if(p[4])row.last_specialty=null;
+   }
+   return {rows:[],rowCount:1};
+ }};
+ const worker=createJuliePublicReception(pool);
+ assert.equal((await worker.handle("synthetic","Olá")).reply,null);
+ assert.ok(Date.now()-row.updated_at.getTime()<5000);
+ assert.equal((await worker.handle("synthetic","Obrigada")).reply,null);
+ row.updated_at=new Date(Date.now()-JULIE_RECEPTION_IDLE_MS-1000);
+ const fresh=await worker.handle("synthetic","Olá");
+ assert.equal(fresh.kind,"menu");
+ assert.match(fresh.reply,/Sou a Julie/);
+ assert.equal(row.last_specialty,null);
+ assert.equal((await worker.handle("synthetic","Olá")).reply,null);
+ row.paused=true;row.updated_at=new Date(Date.now()-2*JULIE_RECEPTION_IDLE_MS);
+ assert.equal((await worker.handle("synthetic","Olá")).kind,"human_paused");
+ assert.equal((await worker.handle("synthetic","MENU")).kind,"menu");
 });
