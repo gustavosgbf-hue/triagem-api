@@ -40,3 +40,9 @@ test("agregação: renovação separada, por médico agrupado por id, totais con
   assert.equal(r.total.aceite_p50_min, 6); assert.equal(r.total.renov_aceite_p50_min, 30);
   assert.equal(r.hora_semana.flat().reduce((a, b) => a + b, 0), 2);
 });
+
+test("semana parcial é marcada", () => {
+  const periodo = normalizarPeriodo({ de: "2026-11-24", ate: "2026-12-23", granularidade: "semana" });
+  const r = agregar({ linhas: [], checkouts: [], periodo });
+  assert.equal(r.serie[0].parcial, true); assert.equal(r.serie[1].parcial, false); assert.equal(r.serie.at(-1).parcial, true);
+});

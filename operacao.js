@@ -105,8 +105,12 @@ export function agregar({ linhas, checkouts, periodo }) {
     const x = ck.get(b) || { checkouts: 0, checkouts_pagos: 0 };
     x.checkouts += c.checkouts; x.checkouts_pagos += c.pagos; ck.set(b, x);
   }
+  // Período parcial: o balde (semana ou mês) não cabe inteiro no intervalo pedido.
+  const diasNoBalde = new Map();
+  for (let d = de; d <= ate; d = somaDias(d, 1)) { const b = balde(d, granularidade); diasNoBalde.set(b, (diasNoBalde.get(b) || 0) + 1); }
+  const tamanho = b => granularidade === "dia" ? 1 : granularidade === "semana" ? 7 : new Date(Date.UTC(+b.slice(0, 4), +b.slice(5, 7), 0)).getUTCDate();
   const serie = [...series.entries()].sort(([a], [b]) => a.localeCompare(b))
-    .map(([periodo, acc]) => ({ periodo, ...fechar(acc), ...(ck.get(periodo) || { checkouts: 0, checkouts_pagos: 0 }) }));
+    .map(([periodo, acc]) => ({ periodo, parcial: (diasNoBalde.get(periodo) || 0) < tamanho(periodo), ...fechar(acc), ...(ck.get(periodo) || { checkouts: 0, checkouts_pagos: 0 }) }));
 
   const tot = (rows, de0, ate0) => {
     const f = fechar(rows.reduce(acumular, vazio()));
