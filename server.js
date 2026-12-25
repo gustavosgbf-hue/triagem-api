@@ -83,6 +83,7 @@ import { registrarRotasFinanceiro } from "./financeiro-marketing.js";
 import { criarTokensIntegracao } from "./integracoes-tokens.js";
 import { registrarRotasAutopilot } from "./autopilot.js";
 import { registrarRotasOperacao } from "./operacao.js";
+import { registrarRotasMetaAtribuicao } from "./meta-atribuicao.js";
 import { criarModoProprietario } from "./modo-proprietario.js";
 import { criarConferenciaRecebimentos } from "./recebimentos.js";
 import {
@@ -11066,6 +11067,7 @@ app.post("/api/admin/modo-proprietario", checkAdmin, async (req, res) => {
 const financeiroMarketing = registrarRotasFinanceiro(app, { pool, checkAdmin, adminEmail: ADMIN_MEDICO_EMAIL, consultarGoogleAds: consultarGoogleAdsGaql, tokens: tokensIntegracao });
 registrarRotasAutopilot(app, { pool, checkAdmin, tokens: tokensIntegracao, adminEmail: ADMIN_MEDICO_EMAIL, financeiro: financeiroMarketing });
 registrarRotasOperacao(app, { pool, checkAdmin });
+registrarRotasMetaAtribuicao(app, { pool, checkAdmin });
 
 // Emite token novo (revoga o anterior do mesmo escopo) e devolve o script já preenchido. Só o admin vê.
 const SCRIPTS_INTEGRACAO = {
