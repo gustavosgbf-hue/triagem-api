@@ -19,7 +19,7 @@ import Stripe from "stripe";
 import express from "express";
 import { createJuliePostcare, isJulieOptIn, isJulieOptOut, julieMessageText } from "./julie-postcare.js";
 import { resolveJulieIdentity } from "./julie-identity.js";
-import { createJuliePublicReception } from "./julie-public.js";
+import { createJuliePublicReception, julieManualEchoes } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
 import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.js";
@@ -15504,6 +15504,14 @@ app.post("/webhook", async (req, res) => {
   try {
     for (const entry of req.body.entry || []) {
       for (const change of entry.changes || []) {
+        // Persist staff takeover before acknowledging: no outgoing content is stored.
+        if(change.field==="smb_message_echoes" && process.env.JULIE_PUBLIC_MODE==="true") {
+          for(const echo of julieManualEchoes(change,senderId,julieTestNormalizePhone)) {
+            if(process.env.JULIE_TEST_MODE==="true" && echo.recipient===allowed && process.env.JULIE_TEST_USE_PUBLIC!=="true") continue;
+            await juliePublicReception.pauseForHuman(echo.recipient,echo.at);
+          }
+          continue;
+        }
         const value = change.value;
         if (change.field !== "messages" || String(value?.metadata?.phone_number_id) !== senderId) continue;
         for (const message of value.messages || []) {

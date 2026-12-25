@@ -5,6 +5,7 @@ export const JULIE_PUBLIC_LINKS = Object.freeze({
   consultation: "https://consultaja24h.com.br/consulta/",
   renewal: "https://consultaja24h.com.br/renovacao-de-receita/"
 });
+const explicitMenu = t => /^(menu|reiniciar|inicio|julie_menu)$/.test(t);
 const normalize = text => String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
 export function specialistIntent(input) {
   const t=normalize(input);
@@ -57,7 +58,7 @@ export function specialistReply(rows, specialty) {
 export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false}={}) {
   const t=normalize(input);
   if (!t || t.length>1500) return {kind:"unsupported",reply:null,pause:false};
-  if (/^(menu|reiniciar|inicio|julie_menu)$/.test(t)) return menu(greeted);
+  if (explicitMenu(t)) return menu(greeted);
   if (paused) return {kind:"human_paused",reply:null,pause:true};
   if (/\b(dor no peito|falta de ar intensa|nao consigo respirar|avc|infarto|convulsao|suicid\w*|me matar|nao quero viver|desmaio|hemorragia)\b/.test(t))
     return {kind:"urgent",pause:true,reply:"Se há risco imediato, procure um pronto-socorro ou ligue 192 (SAMU). O WhatsApp não substitui atendimento de urgência."};
@@ -88,8 +89,23 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
     return buttons("Posso orientar você por aqui, mas o pagamento e a consulta médica ainda precisam começar pelo aplicativo ou pelo site. Não vou gerar Pix neste chat antes de termos o fluxo completo e seguro.","whatsapp_not_ready",[["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
   if (/^(julie_consulta)$|\b(preco|valor|quanto custa|consulta|consultar|medico online|atendimento online|pix|cartao|comecar)\b/.test(t))
     return buttons("A consulta clínica online custa R$ 49,90, sem mensalidade. 💚\n\nComo prefere começar?","consultation",whatsappEnabled ? [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_whatsapp","Continuar aqui"]] : [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
-  if (/^(oi+|oie+|ola+|bom dia|boa tarde|boa noite|hey|julie|ajuda|hello|teste)[!.\s]*$/.test(t)) return menu(greeted);
-  return menu(greeted);
+  // An already greeted contact should never receive a generic menu for an unknown reply.
+  return greeted ? {kind:"unrecognized",reply:null,pause:false} : menu(false);
+}
+// Only fresh, direct messages actually sent by staff from the WhatsApp Business app.
+export function julieManualEchoes(change, senderId, normalizePhone, now=Date.now()) {
+  const value=change?.value;
+  if(change?.field!=="smb_message_echoes" || String(value?.metadata?.phone_number_id)!==String(senderId)) return [];
+  const business=normalizePhone(value?.metadata?.display_phone_number);
+  const messages=Array.isArray(value?.message_echoes) ? value.message_echoes : [];
+  return messages.flatMap(m=>{
+    const recipient=normalizePhone(m?.to);
+    const source=normalizePhone(m?.from);
+    const at=Number(m?.timestamp)*1000;
+    if(!m?.id || !recipient || !source || (business && source!==business) || recipient===source || m?.group_id ||
+       ["edit","revoke","reaction"].includes(m?.type) || !Number.isFinite(at) || now-at>300000 || at-now>60000) return [];
+    return [{recipient,at}];
+  });
 }
 export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnabled=false} = {}) {
   let schema;
@@ -98,9 +114,16 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
       phone_key text PRIMARY KEY, paused boolean NOT NULL DEFAULT false,
       window_started_at timestamptz NOT NULL DEFAULT now(),
       reply_count integer NOT NULL DEFAULT 0, last_specialty text, greeted boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL DEFAULT now()
-    )`).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS last_specialty text")).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS greeted boolean NOT NULL DEFAULT false")).catch(e=>{schema=null;throw e});
+    )`).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS last_specialty text")).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS greeted boolean NOT NULL DEFAULT false")).then(()=>pool.query("ALTER TABLE julie_public_reception ADD COLUMN IF NOT EXISTS last_control_at timestamptz")).catch(e=>{schema=null;throw e});
     return schema;
   };
+  async function pauseForHuman(phoneKey, at=Date.now()) {
+    await ensure();
+    await pool.query(`INSERT INTO julie_public_reception(phone_key,paused,greeted,last_control_at)
+      VALUES($1,true,true,to_timestamp($2/1000.0))
+      ON CONFLICT(phone_key) DO UPDATE SET paused=true,greeted=true,last_control_at=EXCLUDED.last_control_at,updated_at=now()
+      WHERE julie_public_reception.last_control_at IS NULL OR julie_public_reception.last_control_at < EXCLUDED.last_control_at`,[phoneKey,at]);
+  }
   async function handle(phoneKey, text) {
     await ensure();
     await pool.query("INSERT INTO julie_public_reception(phone_key) VALUES($1) ON CONFLICT DO NOTHING",[phoneKey]);
@@ -113,22 +136,26 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
     const followup = row.last_specialty && /\b(agora|hoje|amanha|proximo|proximos|horario|horarios|tem vaga|quanto custa|preco|valor|rqe|crm|medico|medica)\b/.test(said);
     const genericQuestion = explicit === "all" && said !== "julie_especialistas" && !/\b(especialistas?|especialidades|agendar|agendamento)\b/.test(said);
     const specialty = (genericQuestion && followup ? row.last_specialty : explicit) || (followup ? row.last_specialty : null);
-    if (lookupSpecialists && specialty && ["specialists","menu","consultation"].includes(response.kind)) {
+    if (lookupSpecialists && specialty && ["specialists","menu","consultation","unrecognized"].includes(response.kind)) {
       try { response = specialistReply(await lookupSpecialists(specialty), specialty); } catch { response = buttons("Não consegui consultar a agenda agora. Você pode tentar novamente ou falar com a equipe.","specialists_unavailable",[["julie_especialistas","Tentar novamente"],["julie_humano","Falar com equipe"]]); }
     }
     // Hard quota per number. It also avoids loops with accidental inbound echoes.
     const previousWindow = new Date(row.window_started_at).getTime();
     const fresh = !Number.isFinite(previousWindow) || Date.now()-previousWindow > 15*60*1000;
     const used = fresh ? 0 : Number(row.reply_count || 0);
-    if (used >= 20 && !["human_paused","human","support","urgent"].includes(response.kind)) return {kind:"rate_limited",reply:null};
+    if (!response.reply) return response;
+    const resuming = explicitMenu(said);
+    if (used >= 20 && !(row.paused && resuming) && !["human_paused","human","support","urgent"].includes(response.kind)) return {kind:"rate_limited",reply:null};
     if (response.kind !== "human_paused" && response.kind !== "unsupported") {
-      await pool.query(`UPDATE julie_public_reception SET
+      const updated=await pool.query(`UPDATE julie_public_reception SET
         paused=$2, window_started_at=CASE WHEN $3 THEN now() ELSE window_started_at END,
         reply_count=CASE WHEN $3 THEN 1 ELSE reply_count+1 END,
-        last_specialty=CASE WHEN $5::boolean THEN NULL WHEN $4::text IS NOT NULL THEN $4 ELSE last_specialty END, greeted=true, updated_at=now()
-        WHERE phone_key=$1`,[phoneKey,!!response.pause,fresh, specialty && ["specialists","specialists_unavailable"].includes(response.kind) ? specialty : null,response.kind==="menu"]);
+        last_specialty=CASE WHEN $5::boolean THEN NULL WHEN $4::text IS NOT NULL THEN $4 ELSE last_specialty END, greeted=true, updated_at=now(),
+        last_control_at=CASE WHEN $6 OR $2 THEN now() ELSE last_control_at END
+        WHERE phone_key=$1 AND (NOT paused OR $6)`,[phoneKey,!!response.pause,fresh, specialty && ["specialists","specialists_unavailable"].includes(response.kind) ? specialty : null,response.kind==="menu",resuming]);
+      if(updated.rowCount===0) return {kind:"human_paused",reply:null,pause:true};
     }
     return response;
   }
-  return {handle};
+  return {handle,pauseForHuman};
 }

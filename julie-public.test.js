@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {publicJulieReply,createJuliePublicReception,JULIE_PUBLIC_LINKS,specialistIntent,specialistReply} from "./julie-public.js";
+import {publicJulieReply,createJuliePublicReception,JULIE_PUBLIC_LINKS,specialistIntent,specialistReply,julieManualEchoes} from "./julie-public.js";
 
 test("public menu uses genuine WhatsApp buttons and contains no test message or Render",()=>{
  const r=publicJulieReply("Oi");
@@ -25,7 +25,7 @@ test("public services use approved-domain URL CTA and correct button routing",()
  assert.equal(publicJulieReply("julie_consulta").interactive.action.buttons.length,3);
  const wa=publicJulieReply("julie_consulta",false,{whatsappEnabled:true});
  assert.equal(wa.interactive.action.buttons[2].reply.id,"julie_whatsapp");
- assert.doesNotMatch(publicJulieReply("oi",false,{greeted:true}).reply,/Sou a Julie/);
+ assert.equal(publicJulieReply("oi",false,{greeted:true}).reply,null);
  assert.match(publicJulieReply("Quero falar com o doutor").reply,/já realizou ou gostaria/);
  assert.equal(publicJulieReply("julie_whatsapp").kind,"whatsapp_not_ready");
  assert.doesNotMatch(publicJulieReply("julie_whatsapp").reply,/ger[ae]i pix|pix gerado/i);
@@ -71,10 +71,10 @@ test("public specialist search uses current DB snapshot, remembers context and r
  const pool={async query(sql,p=[]) {
   calls.push(sql);
   if(sql.startsWith("INSERT INTO julie_public_reception(phone_key)")) {
-   if(!rows.has(p[0])) rows.set(p[0],{paused:false,window_started_at:new Date(),reply_count:0,last_specialty:null});
+   if(!rows.has(p[0])) rows.set(p[0],{paused:false,window_started_at:new Date(),reply_count:0,last_specialty:null,greeted:false});
   } else if(sql.startsWith("SELECT paused,")) return {rows:[rows.get(p[0])]};
   else if(sql.startsWith("UPDATE julie_public_reception")) {
-    const row=rows.get(p[0]);row.paused=p[1];row.reply_count=p[2]?1:row.reply_count+1;
+    const row=rows.get(p[0]);row.paused=p[1];row.greeted=true;row.reply_count=p[2]?1:row.reply_count+1;
     if(p[2])row.window_started_at=new Date();
     if(p[4])row.last_specialty=null;
     else if(p[3])row.last_specialty=p[3];
@@ -99,4 +99,33 @@ test("public specialist search uses current DB snapshot, remembers context and r
  assert.equal(rows.get("sender").reply_count,20);
  assert.equal((await worker.handle("sender","Paguei e não chegou")).kind,"support");
  assert.equal(calls.some(s=>s.includes("ADD COLUMN IF NOT EXISTS last_specialty")),true);
+});
+
+
+test("unknown messages never repeat the menu after initial greeting",()=>{
+ for(const message of ["É seguro?","Obrigada","Meu filho tem 15 anos e 130 kg. Pode tratar com caneta?","oi"]) {
+   assert.equal(publicJulieReply(message,false,{greeted:true}).reply,null,message);
+ }
+ assert.equal(publicJulieReply("Mensagem nova").kind,"menu");
+ assert.equal(publicJulieReply("MENU",true,{greeted:true}).kind,"menu");
+ assert.equal(publicJulieReply("qual valor?",true,{greeted:true}).reply,null);
+});
+test("manual echo accepts only fresh direct staff messages from correct business",()=>{
+ const now=Date.now(), norm=v=>String(v??"").replace(/\D/g,"");
+ const base={field:"smb_message_echoes",value:{metadata:{phone_number_id:"42",display_phone_number:"5511999999999"},message_echoes:[{id:"wamid.synthetic",from:"5511999999999",to:"5511888888888",timestamp:String(Math.floor(now/1000)),type:"text"}]}};
+ assert.equal(julieManualEchoes(base,"42",norm,now)[0].recipient,"5511888888888");
+ assert.deepEqual(julieManualEchoes(base,"other",norm,now),[]);
+ assert.deepEqual(julieManualEchoes({...base,field:"messages"},"42",norm,now),[]);
+ assert.deepEqual(julieManualEchoes(base,"42",norm,now+600000),[]);
+ const invalid=structuredClone(base);invalid.value.message_echoes[0].group_id="group";
+ assert.deepEqual(julieManualEchoes(invalid,"42",norm,now),[]);
+});
+test("staff takeover is persisted per recipient and old echoes cannot overwrite newer menu control",async()=>{
+ const calls=[];
+ const worker=createJuliePublicReception({query:async(sql,p)=>{calls.push({sql,p});return {rows:[],rowCount:1};}});
+ await worker.pauseForHuman("synthetic",123456);
+ const q=calls.at(-1);
+ assert.match(q.sql,/ON CONFLICT\(phone_key\) DO UPDATE SET paused=true,greeted=true/);
+ assert.match(q.sql,/last_control_at < EXCLUDED.last_control_at/);
+ assert.deepEqual(q.p,["synthetic",123456]);
 });
