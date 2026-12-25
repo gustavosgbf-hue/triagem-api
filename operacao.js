@@ -205,7 +205,9 @@ export function registrarRotasOperacao(app, { pool, checkAdmin, log = console })
           "Margem exibida antes dos impostos: a configuração tributária da margem ainda não está completa.",
           "Reembolsos: o sistema ainda não registra estornos feitos no gateway; o número mostrado conta só os registrados.",
           "Pacientes novos e recorrentes seguem a classificação do backend (primeiro pagamento por CPF ou telefone).",
-          "Concentração por médico é informativa: o atendimento é sob demanda e cada médico assume consultas conforme chegam."
+          "Concentração por médico é informativa: o atendimento é sob demanda e cada médico assume consultas conforme chegam.",
+          "Pagamentos e consultas contam pela data do pagamento. A conversão do checkout conta pela data de início do atendimento. Por isso os totais diferem: quem iniciou antes do período e pagou dentro dele entra só nos pagamentos; quem iniciou no período e pagou depois entra só na conversão. Registros antigos retomados, pagos dias ou semanas depois de abertos, também entram assim.",
+          "Aceite: minutos entre o pagamento confirmado e o médico assumir. Renovações ficam fora do gráfico de consultas. Em dias com poucas consultas, dois ou três pagamentos de madrugada já elevam o P90; use a visão semanal para tendência."
         ]
       });
     } catch (e) {
