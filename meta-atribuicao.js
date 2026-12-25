@@ -23,6 +23,15 @@ export function chaveValida(hex) {
   return typeof hex === "string" && /^[0-9a-fA-F]{64}$/.test(hex.trim());
 }
 
+// A Meta envia alguns IDs como inteiros JSON de 64 bits. Preserve os dígitos antes
+// do JSON.parse, que arredondaria números maiores que Number.MAX_SAFE_INTEGER.
+// O primeiro padrão consome strings completas (inclusive escapes), sem alterar
+// texto de nomes; apenas valores numéricos dos campos de ID são convertidos.
+function parseMetaJson(raw) {
+  return JSON.parse(raw.replace(/"(?:\\.|[^"\\])*"(?:\s*:\s*\d+(?=\s*[,}]))?/g,
+    token => token.replace(/^("(?:account_id|campaign_group_id|campaign_id|adgroup_id|ad_id|app)"\s*:\s*)(\d+)$/, '$1"$2"')));
+}
+
 export function extrairFonte(rawReferrer) {
   if (!rawReferrer || typeof rawReferrer !== "string") return { ok: false, motivo: "sem_referrer" };
   let params;
@@ -32,7 +41,7 @@ export function extrairFonte(rawReferrer) {
   const conteudo = params.get("utm_content");
   if (!conteudo) return { ok: false, motivo: "sem_utm_content" };
   let json;
-  try { json = JSON.parse(conteudo); } catch { return { ok: false, motivo: "utm_content_invalido" }; }
+  try { json = parseMetaJson(conteudo); } catch { return { ok: false, motivo: "utm_content_invalido" }; }
   const data = json?.source?.data, nonce = json?.source?.nonce;
   if (!/^[0-9a-fA-F]+$/.test(data || "") || !/^[0-9a-fA-F]{24}$/.test(nonce || "")) return { ok: false, motivo: "sem_bloco_cifrado" };
   return { ok: true, rede: utmSource === "apps.instagram.com" ? "instagram" : "facebook", appId: json.app ? String(json.app) : null, clique_em: Number.isFinite(json.t) && Math.abs(json.t) < 8.64e12 ? new Date(json.t * 1000).toISOString() : null, data, nonce };
@@ -44,7 +53,7 @@ export function decifrar(dataHex, nonceHex, chaveHex) {
   const tag = buf.subarray(buf.length - 16), cifra = buf.subarray(0, buf.length - 16);
   const d = crypto.createDecipheriv("aes-256-gcm", Buffer.from(chaveHex.trim(), "hex"), Buffer.from(nonceHex, "hex"));
   d.setAuthTag(tag);
-  return JSON.parse(Buffer.concat([d.update(cifra), d.final()]).toString("utf8"));
+  return parseMetaJson(Buffer.concat([d.update(cifra), d.final()]).toString("utf8"));
 }
 
 const txt = (v, max = 300) => (v === undefined || v === null || v === "" ? null : String(v).slice(0, max));
@@ -62,7 +71,7 @@ export function interpretarReferrer(rawReferrer, chaveHex) {
     account_id: txt(p.account_id, 40),
     campanha_id: txt(p.campaign_group_id, 40), campanha_nome: txt(p.campaign_group_name),
     conjunto_id: txt(p.campaign_id, 40), conjunto_nome: txt(p.campaign_name),
-    anuncio_id: txt(p.ad_id ?? p.adgroup_id, 40), anuncio_nome: txt(p.adgroup_name),
+    anuncio_id: txt(p.adgroup_id ?? p.ad_id, 40), anuncio_nome: txt(p.adgroup_name),
     objetivo: txt(p.ad_objective_name, 60), plataforma_publicacao: txt(p.publisher_platform, 40),
     is_instagram: p.is_instagram === true || p.is_instagram === "true"
   };
