@@ -233,7 +233,7 @@ export async function cruzamento(pool, { de, ate }) {
           WHEN NULLIF(f.ads_fbclid,'') IS NOT NULL OR lower(COALESCE(f.ads_utm->>'utm_source','')) ~ '(facebook|^fb|instagram|^ig|meta)' OR lower(COALESCE(f.ads_referrer,'')) ~ '(facebook|instagram)' OR tp.meta THEN 'provavel'
         END nivel, COALESCE(NULLIF(f.ads_utm->>'utm_campaign',''), tp.campanha) campanha
         FROM fila_atendimentos f LEFT JOIN tp ON tp.atendimento_id=f.id
-       WHERE ${PAG} AND COALESCE(f.origem_plataforma,'web') NOT IN ('android','ios'))
+       WHERE ${PAG} AND COALESCE(f.origem_plataforma,'web') NOT IN ('android','ios','app_desconhecido'))
      SELECT nivel, COALESCE(campanha,'(sem campanha)') campanha, ${AGG} FROM c f WHERE nivel IS NOT NULL GROUP BY 1,2 ORDER BY 1,3 DESC`, P4);
 
   // Totais por plataforma (para a fatia "desconhecida").
