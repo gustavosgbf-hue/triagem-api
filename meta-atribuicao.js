@@ -240,14 +240,14 @@ export async function cruzamento(pool, { de, ate }) {
   const web = await pool.query(
     `WITH tp AS (SELECT atendimento_id,
         bool_or(lower(COALESCE(utm_medium,'')) IN ('paid_social','paid','cpc','ads') AND (lower(COALESCE(utm_source,'')) ~ '(facebook|^fb|instagram|^ig|meta)' OR NULLIF(fbclid,'') IS NOT NULL)) pago,
-        bool_or(lower(COALESCE(utm_medium,'')) IN ('social','bio')) organico,
+        bool_or(lower(COALESCE(utm_medium,'')) IN ('social','bio') AND lower(COALESCE(utm_source,'')) ~ '(facebook|^fb|instagram|^ig|meta)') organico,
         bool_or(NULLIF(fbclid,'') IS NOT NULL OR lower(COALESCE(utm_source,'')) ~ '(facebook|^fb|instagram|^ig|meta)' OR lower(COALESCE(referrer,'')) ~ '(facebook|instagram)') meta,
-        max(NULLIF(utm_campaign,'')) campanha FROM marketing_touchpoints GROUP BY 1),
+        CASE WHEN COUNT(DISTINCT NULLIF(utm_campaign,'')) FILTER (WHERE lower(COALESCE(utm_medium,'')) IN ('paid_social','paid','cpc','ads') AND (lower(COALESCE(utm_source,'')) ~ '(facebook|^fb|instagram|^ig|meta)' OR NULLIF(fbclid,'') IS NOT NULL)) = 1 THEN MAX(NULLIF(utm_campaign,'')) FILTER (WHERE lower(COALESCE(utm_medium,'')) IN ('paid_social','paid','cpc','ads') AND (lower(COALESCE(utm_source,'')) ~ '(facebook|^fb|instagram|^ig|meta)' OR NULLIF(fbclid,'') IS NOT NULL)) END campanha FROM marketing_touchpoints GROUP BY 1),
       c AS (SELECT f.*, CASE
           WHEN (lower(COALESCE(f.ads_utm->>'utm_medium','')) IN ('paid_social','paid','cpc','ads') AND (lower(COALESCE(f.ads_utm->>'utm_source','')) ~ '(facebook|^fb|instagram|^ig|meta)' OR NULLIF(f.ads_fbclid,'') IS NOT NULL)) OR tp.pago THEN 'comprovada'
-          WHEN lower(COALESCE(f.ads_utm->>'utm_medium','')) IN ('social','bio') OR tp.organico THEN 'organico_instagram'
+          WHEN (lower(COALESCE(f.ads_utm->>'utm_medium','')) IN ('social','bio') AND lower(COALESCE(f.ads_utm->>'utm_source','')) ~ '(facebook|^fb|instagram|^ig|meta)') OR tp.organico THEN 'organico_instagram'
           WHEN NULLIF(f.ads_fbclid,'') IS NOT NULL OR lower(COALESCE(f.ads_utm->>'utm_source','')) ~ '(facebook|^fb|instagram|^ig|meta)' OR lower(COALESCE(f.ads_referrer,'')) ~ '(facebook|instagram)' OR tp.meta THEN 'provavel'
-        END nivel, COALESCE(NULLIF(f.ads_utm->>'utm_campaign',''), tp.campanha) campanha
+        END nivel, COALESCE(CASE WHEN lower(COALESCE(f.ads_utm->>'utm_medium','')) IN ('paid_social','paid','cpc','ads') AND (lower(COALESCE(f.ads_utm->>'utm_source','')) ~ '(facebook|^fb|instagram|^ig|meta)' OR NULLIF(f.ads_fbclid,'') IS NOT NULL) THEN NULLIF(f.ads_utm->>'utm_campaign','') END, tp.campanha) campanha
         FROM fila_atendimentos f LEFT JOIN tp ON tp.atendimento_id=f.id
        WHERE ${PAG} AND COALESCE(f.origem_plataforma,'web') NOT IN ('android','ios','app_desconhecido')
          AND NOT EXISTS (SELECT 1 FROM app_attributions a WHERE a.install_id=f.app_install_id AND ${META_ANDROID}))
@@ -315,7 +315,7 @@ export function montarRelatorio({ android, web, totais, gasto, tabelas, superfic
     metodologia: [
       "Android comprovado: instalação cujo referrer da Play Store traz o bloco de anúncio da Meta, ligada ao pagamento pelo identificador da instalação.",
       "Web comprovada: pagamento com marcação de anúncio pago da Meta (utm_medium paid_social, paid ou cpc). Provável: fbclid ou referrer da Meta sem marcação de anúncio; o fbclid também aparece em cliques orgânicos.",
-      "Instagram orgânico (link da bio e perfil) aparece separado e não entra no CAC.",
+      "Meta orgânico (link da bio e perfil) aparece separado e não entra no CAC.",
       "iOS: sem atribuição por pessoa. Sem permissão de rastreamento, só há indício por comparação de períodos.",
       "Pagamentos novos e recorrentes seguem a classificação do backend (não são pessoas únicas). Receita líquida de reembolsos registrados, não de taxas.",
       "Plataforma de aquisição: vínculo Meta Android tem precedência; superfície de pagamento é informada separadamente. Cada pagamento entra uma única vez.",
