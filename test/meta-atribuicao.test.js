@@ -60,7 +60,7 @@ test("relatório: CAC e fatias somam o total da plataforma", () => {
     web: [{ nivel: "comprovada", campanha: "x", novos: 2, recorrentes: 0, renovacoes: 0, novos_todos: 2, receita_centavos: 9980, pagamentos: 2 }],
     totais: [{ plataforma: "android", novos: 5, recorrentes: 3, renovacoes: 0, novos_todos: 5, receita_centavos: 40000, pagamentos: 8 }, { plataforma: "web", novos: 10, recorrentes: 0, renovacoes: 0, novos_todos: 10, receita_centavos: 50000, pagamentos: 10 }],
     gasto: [{ campanha_id: "71", campanha_nome: "CJ24 | Android", objetivo: "APP_INSTALLS", gasto_centavos: 30000 }, { campanha_id: "99", campanha_nome: "CJ24 | Reels", gasto_centavos: 20000 }],
-    tabelas: { a: true, g: true }
+    tabelas: { a: true, g: true }, diasGasto: 24
   }, { de: "2026-12-01", ate: "2026-12-24" });
   const a = r.plataformas.android;
   assert.equal(a.comprovada.novos_todos, 1); assert.equal(a.desconhecida.novos_todos, 4); assert.equal(a.gasto_meta_centavos, 30000); assert.equal(a.cac_comprovado_centavos, 30000);
@@ -74,22 +74,32 @@ test("integração: idempotente, não sobrescreve atribuição decifrada, gasto 
   const { default: pg } = await import("pg");
   const pool = new pg.Pool({ connectionString: URL });
   try {
-    await pool.query(`DROP TABLE IF EXISTS meta_install_atribuicoes, meta_gasto_diario, app_attributions, fila_atendimentos, marketing_touchpoints`);
-    await pool.query(`CREATE TABLE app_attributions (install_id text PRIMARY KEY, utm_source text, raw_referrer text, captured_at timestamptz DEFAULT NOW());
-      CREATE TABLE fila_atendimentos (id serial PRIMARY KEY, app_install_id text, tipo text DEFAULT 'chat', customer_type text, origem_plataforma text, pagamento_confirmado_em timestamptz, pagamento_metodo text, pagamento_status text, valor_recebido_centavos int, valor_cobrado_centavos int, ads_utm jsonb, ads_fbclid text, ads_referrer text);
+    await pool.query(`DROP TABLE IF EXISTS meta_install_atribuicoes, meta_gasto_diario, meta_gasto_cobertura, app_attribution_events, app_attributions, fila_atendimentos, marketing_touchpoints`);
+    await pool.query(`CREATE TABLE app_attributions (install_id text PRIMARY KEY, utm_source text, raw_referrer text, captured_at timestamptz DEFAULT NOW(), platform text NOT NULL DEFAULT 'android');
+      CREATE TABLE app_attribution_events (install_id text, atendimento_id bigint, event_name text, captured_at timestamptz DEFAULT NOW());
+      CREATE TABLE fila_atendimentos (id serial PRIMARY KEY, app_install_id text, tipo text DEFAULT 'chat', customer_type text, origem_plataforma text, pagamento_confirmado_em timestamptz, pagamento_metodo text, pagamento_status text DEFAULT 'confirmado', reembolso_status text, reembolso_valor_centavos int, valor_recebido_centavos int, valor_cobrado_centavos int, ads_utm jsonb, ads_fbclid text, ads_referrer text);
       CREATE TABLE marketing_touchpoints (atendimento_id bigint, utm_source text, utm_medium text, utm_campaign text, fbclid text, referrer text);`);
-    await pool.query(`INSERT INTO app_attributions VALUES ('i1','apps.facebook.com',$1,NOW()),('i2','apps.instagram.com',$2,NOW()),('i3','google-play','utm_source=google-play&utm_medium=organic',NOW()),('i4','apps.facebook.com','utm_source=apps.facebook.com&utm_campaign=fb4a',NOW())`,
+    await pool.query(`INSERT INTO app_attributions (install_id,utm_source,raw_referrer,captured_at) VALUES ('i1','apps.facebook.com',$1,NOW()),('i2','apps.instagram.com',$2,NOW()),('i3','google-play','utm_source=google-play&utm_medium=organic',NOW()),('i4','apps.facebook.com','utm_source=apps.facebook.com&utm_campaign=fb4a',NOW())`,
       [referrerMeta(PAYLOAD(1)), referrerMeta(PAYLOAD(2), { rede: "instagram" })]);
     await pool.query(`INSERT INTO fila_atendimentos (app_install_id,customer_type,origem_plataforma,pagamento_confirmado_em,valor_recebido_centavos) VALUES ('i1','new','android',NOW(),4990),('i1','returning','android',NOW(),4990),('i3','new','android',NOW(),4990)`);
 
+    await pool.query(`INSERT INTO app_attributions (install_id,utm_source,raw_referrer,captured_at) VALUES ('old','apps.facebook.com','utm_source=apps.facebook.com',NOW()-interval '10 days')`);
+    await pool.query(`INSERT INTO fila_atendimentos(app_install_id,customer_type,origem_plataforma,pagamento_confirmado_em,valor_recebido_centavos,ads_utm,pagamento_metodo,reembolso_status) VALUES
+      ('i2','new','web',NOW(),4990,'{"utm_medium":"paid_social","utm_source":"facebook"}','pix',NULL),
+      ('old','new','android',NOW()-interval '10 days',4990,NULL,'pix',NULL),
+      ('i2','new','android',NOW(),4990,NULL,'beta_test',NULL),
+      ('i2','new','android',NOW(),4990,NULL,'pix','concluido'),
+      ('i2','new','android',NOW(),0,NULL,'pix',NULL)`);
+    await pool.query(`INSERT INTO app_attribution_events(install_id,atendimento_id,event_name,captured_at) SELECT app_install_id,id,'attendance_started',NOW() FROM fila_atendimentos WHERE app_install_id='i1';
+      INSERT INTO app_attribution_events(install_id,atendimento_id,event_name,captured_at) SELECT app_install_id,id,'attendance_started',NOW()-interval '10 days' FROM fila_atendimentos WHERE app_install_id='old'`);
     const seco = await processarInstalacoes(pool, { chave: CHAVE, dry: true });
-    assert.equal(seco.candidatas, 3); assert.equal(seco.ok, 2); assert.equal(seco.sem_dado, 1); assert.equal(seco.gravadas, 0);
+    assert.equal(seco.candidatas, 4); assert.equal(seco.ok, 2); assert.equal(seco.sem_dado, 2); assert.equal(seco.gravadas, 0);
     assert.equal((await pool.query(`SELECT to_regclass('public.meta_install_atribuicoes') IS NULL x`)).rows[0].x, true, "dry não cria nada");
 
     const r1 = await processarInstalacoes(pool, { chave: CHAVE });
-    assert.equal(r1.ok, 2); assert.equal(r1.gravadas, 3);
+    assert.equal(r1.ok, 2); assert.equal(r1.gravadas, 4);
     const r2 = await processarInstalacoes(pool, { chave: CHAVE });
-    assert.equal(r2.ok, 0, "decifradas não voltam à fila"); assert.equal(r2.candidatas, 1, "só a sem dado é reprocessada");
+    assert.equal(r2.ok, 0, "decifradas não voltam à fila"); assert.equal(r2.candidatas, 2, "só a sem dado é reprocessada");
 
     const errada = crypto.randomBytes(32).toString("hex");
     await pool.query(`DELETE FROM meta_install_atribuicoes WHERE install_id='i4'`);
@@ -97,15 +107,30 @@ test("integração: idempotente, não sobrescreve atribuição decifrada, gasto 
     const ok = (await pool.query(`SELECT install_id, status, campanha_id FROM meta_install_atribuicoes WHERE status='ok' ORDER BY 1`)).rows;
     assert.deepEqual(ok.map(x => x.campanha_id), ["71", "72"], "atribuição decifrada preservada mesmo com chave errada");
 
-    const cruz = await cruzamento(pool, { de: "2000-01-01", ate: "2100-01-01" });
+    const hoje = (await pool.query(`SELECT (NOW() AT TIME ZONE 'America/Fortaleza')::date::text d`)).rows[0].d;
+    const cruz = await cruzamento(pool, { de: hoje, ate: hoje });
     const c71 = cruz.android.find(c => c.campanha_id === "71");
     assert.equal(c71.pag.novos, 1); assert.equal(c71.pag.recorrentes, 1); assert.equal(Number(c71.pag.receita_centavos), 9980);
+    assert.equal(c71.iniciaram,1, "dois eventos da mesma instalação contam uma vez");
+    assert.equal(cruz.android.find(c=>c.campanha_id==="nao_decifrada").iniciaram,0,"início de coorte anterior não entra");
+    assert.equal(cruz.android.find(c=>c.campanha_id==="72").pag.pagamentos,1,"pagamento web atribuído ao Android, testes e estornos excluídos");
+    assert.equal(cruz.web.length,0,"sem dupla contagem web");
+    const rel=montarRelatorio(cruz,{de:hoje,ate:hoje});
+    assert.equal(rel.plataformas.android.total.pagamentos,4);
+    assert.equal(rel.plataformas.android.desconhecida.pagamentos,1);
+    assert.equal(rel.superficies_pagamento.find(x=>x.plataforma==="web").pagamentos,1);
+    assert.equal(rel.anuncios.find(x=>x.anuncio_id==="92").pagamentos,1);
+    assert.equal(rel.plataformas.android.cac_comprovado_centavos,null);
 
     const fake = async () => ({ ok: true, json: async () => ({ data: [{ date_start: "2026-12-20", campaign_id: "71", campaign_name: "CJ24 | Android", adset_id: "81", ad_id: "91", spend: "10.00", impressions: "1", clicks: "1" }] }) });
     await sincronizarGasto(pool, { de: "2026-12-20", ate: "2026-12-20", token: "x", fetchImpl: fake });
     await sincronizarGasto(pool, { de: "2026-12-20", ate: "2026-12-20", token: "x", fetchImpl: fake });
     assert.equal((await pool.query(`SELECT COUNT(*)::int n, SUM(gasto_centavos)::int g FROM meta_gasto_diario`)).rows[0].n, 1, "sem duplicar");
     assert.equal((await sincronizarGasto(pool, { de: "2026-12-20", ate: "2026-12-20", token: "" })).motivo, "sem_token");
+    const comGasto = await cruzamento(pool,{de:"2026-12-20",ate:"2026-12-20"});
+    assert.equal(comGasto.diasGasto,1,"dia histórico sincronizado");
+    const incompleto = await cruzamento(pool,{de:"2026-12-19",ate:"2026-12-20"});
+    assert.equal(montarRelatorio(incompleto,{de:"2026-12-19",ate:"2026-12-20"}).situacao.gasto_completo,false);
   } finally { await pool.end(); }
 });
 
