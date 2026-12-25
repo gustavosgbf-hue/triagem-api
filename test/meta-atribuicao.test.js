@@ -8,7 +8,7 @@ const CHAVE = crypto.randomBytes(32).toString("hex");
 function referrerMeta(payload, { chave = CHAVE, rede = "facebook" } = {}) {
   const nonce = crypto.randomBytes(12);
   const c = crypto.createCipheriv("aes-256-gcm", Buffer.from(chave, "hex"), nonce);
-  const cifra = Buffer.concat([c.update(JSON.stringify(payload), "utf8"), c.final(), c.getAuthTag()]);
+  const cifra = Buffer.concat([c.update(typeof payload === "string" ? payload : JSON.stringify(payload), "utf8"), c.final(), c.getAuthTag()]);
   const conteudo = JSON.stringify({ app: 936397675417976, t: 1791596558, source: { data: cifra.toString("hex"), nonce: nonce.toString("hex") } });
   const src = rede === "instagram" ? "apps.instagram.com" : "apps.facebook.com";
   return `utm_source=${src}&utm_campaign=${rede === "instagram" ? "ig4a" : "fb4a"}&utm_content=${encodeURIComponent(conteudo)}`;
@@ -25,6 +25,19 @@ test("descriptografa referrer da Meta e mapeia campanha, conjunto e anúncio", (
   assert.equal(r.status, "ok"); assert.equal(r.rede, "facebook");
   assert.equal(r.campanha_id, "71"); assert.equal(r.campanha_nome, "CJ24 | Android | Campanha 1");
   assert.equal(r.conjunto_id, "81"); assert.equal(r.anuncio_id, "91"); assert.equal(r.anuncio_nome, "Anúncio 1");
+});
+
+test("IDs inteiros reais de 64 bits conservam precisão e adgroup_id identifica o anúncio", () => {
+  const raw = '{"account_id":703986242804196,"campaign_group_id":120250115407740353,"campaign_id":120250115407750353,"ad_id":120250174771030353,"adgroup_id":120250174762060353,"adgroup_name":"Anúncio \\"ad_id\\":123"}';
+  const r = interpretarReferrer(referrerMeta(raw), CHAVE);
+  assert.equal(r.status, "ok");
+  assert.equal(r.account_id, "703986242804196");
+  assert.equal(r.campanha_id, "120250115407740353");
+  assert.equal(r.conjunto_id, "120250115407750353");
+  assert.equal(r.anuncio_id, "120250174762060353");
+  assert.equal(r.anuncio_nome, 'Anúncio "ad_id":123');
+  const fallback = interpretarReferrer(referrerMeta('{"ad_id":120250174771030353}'), CHAVE);
+  assert.equal(fallback.anuncio_id, "120250174771030353");
 });
 
 test("chave errada: status falha sem expor detalhe nem a chave", () => {
