@@ -599,9 +599,11 @@ export function registrarRotasAutopilot(app, { pool, checkAdmin, tokens, adminEm
             WHERE pagamento_confirmado_em IS NOT NULL
               AND COALESCE(pagamento_metodo,'') NOT IN ('beta_test','admin_manual')
          ), marcados AS (
+           -- Novo = nenhum pagamento anterior com o mesmo CPF nem com o mesmo telefone (mesma regra do /cac),
+           -- calculado com janela em vez de subconsulta por linha.
            SELECT p.*, (p.t AT TIME ZONE '${FUSO}')::date dia,
-                  NOT EXISTS (SELECT 1 FROM pagos q WHERE q.t < p.t
-                    AND ((p.cpf IS NOT NULL AND q.cpf = p.cpf) OR (length(p.tel) >= 10 AND q.tel = p.tel))) novo
+                  (p.cpf IS NULL OR p.t <= MIN(p.t) OVER (PARTITION BY p.cpf))
+                  AND (length(p.tel) < 10 OR p.t <= MIN(p.t) OVER (PARTITION BY p.tel)) novo
              FROM pagos p
          )`;
       const [porClique, totais, gasto] = await Promise.all([
