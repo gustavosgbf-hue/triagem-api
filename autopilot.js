@@ -577,6 +577,92 @@ export function registrarRotasAutopilot(app, { pool, checkAdmin, tokens, adminEm
     } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
   });
 
+  // Atribuição por campanha e palavra-chave: pagamentos reais cruzados com o gclid gravado pelo
+  // script do Google Ads (autopilot_cliques). Só leitura. Nada vai para o Google e nenhum dado de
+  // paciente sai daqui: a resposta traz apenas contagens agregadas.
+  app.get("/api/admin/autopilot/atribuicao", checkAdmin, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      await garantir();
+      const dias = Math.min(60, Math.max(7, parseInt(req.query.dias || "30", 10) || 30));
+      const ate = menosDias(diaIso(), 1), de = menosDias(ate, dias - 1);
+      const deAnt = menosDias(de, dias), ateAnt = menosDias(de, 1);
+      const { rows: [snap] } = await pool.query(`SELECT recebido_em, dados FROM autopilot_snapshots WHERE plataforma='google_ads' ORDER BY id DESC LIMIT 1`);
+      const palavras = new Map(((snap?.dados?.palavras) || []).map(p => [p.recurso, p]));
+      const PAGOS = `WITH pagos AS (
+           SELECT NULLIF(regexp_replace(COALESCE(cpf,''),'\\D','','g'),'') cpf,
+                  RIGHT(regexp_replace(COALESCE(tel,''),'\\D','','g'),11) tel,
+                  NULLIF(ads_gclid,'') gclid,
+                  COALESCE(NULLIF(ads_gclid,''),NULLIF(ads_gbraid,''),NULLIF(ads_wbraid,'')) IS NOT NULL google,
+                  pagamento_confirmado_em t
+             FROM fila_atendimentos
+            WHERE pagamento_confirmado_em IS NOT NULL
+              AND COALESCE(pagamento_metodo,'') NOT IN ('beta_test','admin_manual')
+         ), marcados AS (
+           SELECT p.*, (p.t AT TIME ZONE '${FUSO}')::date dia,
+                  NOT EXISTS (SELECT 1 FROM pagos q WHERE q.t < p.t
+                    AND ((p.cpf IS NOT NULL AND q.cpf = p.cpf) OR (length(p.tel) >= 10 AND q.tel = p.tel))) novo
+             FROM pagos p
+         )`;
+      const [porClique, totais, gasto] = await Promise.all([
+        pool.query(`${PAGOS}
+          SELECT c.campanha_id, c.palavra_recurso, COUNT(*)::int pagos, COUNT(*) FILTER (WHERE m.novo)::int novos
+            FROM marcados m JOIN autopilot_cliques c ON c.gclid = m.gclid
+           WHERE m.dia BETWEEN $1::date AND $2::date GROUP BY 1,2`, [de, ate]),
+        pool.query(`${PAGOS}
+          SELECT CASE WHEN dia BETWEEN $1::date AND $2::date THEN 'atual' ELSE 'anterior' END janela,
+                 COUNT(*)::int pagos, COUNT(*) FILTER (WHERE novo)::int novos,
+                 COUNT(*) FILTER (WHERE novo AND google)::int novos_google,
+                 COUNT(*) FILTER (WHERE google)::int pagos_google,
+                 COUNT(*) FILTER (WHERE gclid IS NOT NULL AND EXISTS (SELECT 1 FROM autopilot_cliques c WHERE c.gclid = marcados.gclid))::int casados
+            FROM marcados WHERE dia BETWEEN $3::date AND $2::date GROUP BY 1`, [de, ate, deAnt]),
+        pool.query(`SELECT campanha_id, MAX(campanha_nome) nome,
+                           SUM(custo_centavos) FILTER (WHERE dia BETWEEN $1::date AND $2::date) atual,
+                           SUM(custo_centavos) FILTER (WHERE dia BETWEEN $3::date AND $4::date) anterior
+                      FROM marketing_gasto_diario WHERE canal='google_ads' AND dia BETWEEN $3::date AND $2::date GROUP BY 1`, [de, ate, deAnt, ateAnt])
+      ]);
+      const reais = c => Math.round(Number(c || 0)) / 100;
+      const div = (a, b) => (b > 0 ? Math.round((a / b) * 100) / 100 : null);
+      const t = Object.fromEntries(totais.rows.map(r => [r.janela, r]));
+      const atual = t.atual || { pagos: 0, novos: 0, novos_google: 0, pagos_google: 0, casados: 0 };
+      const anterior = t.anterior || { pagos: 0, novos: 0, novos_google: 0, pagos_google: 0, casados: 0 };
+      const gastoAtual = gasto.rows.reduce((a, r) => a + reais(r.atual), 0);
+      const gastoAnterior = gasto.rows.reduce((a, r) => a + reais(r.anterior), 0);
+      const campanhas = gasto.rows.map(r => {
+        const linhas = porClique.rows.filter(x => String(x.campanha_id) === String(r.campanha_id));
+        const novos = linhas.reduce((a, x) => a + x.novos, 0), pagos = linhas.reduce((a, x) => a + x.pagos, 0);
+        return { campanha_id: r.campanha_id, nome: r.nome, gasto: reais(r.atual), pagos, novos, custo_por_pago: div(reais(r.atual), pagos), cac_atribuido: div(reais(r.atual), novos) };
+      }).sort((a, b) => b.gasto - a.gasto);
+      const porPalavra = new Map();
+      for (const x of porClique.rows) {
+        const k = x.palavra_recurso || "(sem palavra)";
+        const acc = porPalavra.get(k) || { pagos: 0, novos: 0 };
+        acc.pagos += x.pagos; acc.novos += x.novos; porPalavra.set(k, acc);
+      }
+      for (const k of palavras.keys()) if (!porPalavra.has(k)) porPalavra.set(k, { pagos: 0, novos: 0 });
+      const palavrasOut = [...porPalavra].map(([recurso, v]) => {
+        const p = palavras.get(recurso) || {};
+        const custo = Number(p.m30?.custo) || 0;
+        return { texto: p.texto || null, correspondencia: p.correspondencia || null, status: p.status || null, campanha_id: p.campanha_id || null,
+                 custo_30d: Math.round(custo * 100) / 100, cliques_30d: p.m30?.cliques ?? null, conversoes_google_30d: p.m30?.conversoes ?? null,
+                 pagos: v.pagos, novos: v.novos, cac_atribuido: div(custo, v.novos) };
+      }).filter(p => p.custo_30d > 0 || p.pagos > 0).sort((a, b) => b.custo_30d - a.custo_30d);
+      const dGasto = gastoAtual - gastoAnterior, dNovos = atual.novos - anterior.novos;
+      return res.json({
+        ok: true, janela: { de, ate, dias }, janela_anterior: { de: deAnt, ate: ateAnt }, atualizado_em: snap?.recebido_em || null,
+        cac: {
+          blended: { valor: div(gastoAtual, atual.novos), gasto: gastoAtual, novos: atual.novos, nota: "Gasto Google / todos os pacientes novos. Não é CAC do Google." },
+          atribuido: { valor: div(gastoAtual, atual.novos_google), gasto: gastoAtual, novos: atual.novos_google, nota: "Gasto Google / pacientes novos que chegaram com clique do Google (gclid, gbraid ou wbraid)." },
+          incremental: { valor: dGasto > 0 && dNovos > 0 ? div(dGasto, dNovos) : null, delta_gasto: Math.round(dGasto * 100) / 100, delta_novos: dNovos,
+                         nota: "Variação de gasto / variação de pacientes novos (todos os canais) contra a janela anterior. Indicativo: sazonalidade e outros canais também mexem nesse número." }
+        },
+        cobertura: { pagos_com_clique_google: atual.pagos_google, casados_com_campanha: atual.casados, pagos_total: atual.pagos },
+        campanhas, palavras: palavrasOut,
+        observacao: "Informativo e só leitura. Custo por palavra é o dos últimos 30 dias informado pelo script; a janela de pagamentos pode diferir quando dias != 30."
+      });
+    } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
+  });
+
   app.post("/api/admin/autopilot/marcos", checkAdmin, async (req, res) => {
     try {
       await garantir();
