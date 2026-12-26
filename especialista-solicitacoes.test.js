@@ -7,6 +7,7 @@ const body={request_id:id,especialidade:'psiquiatria',modalidade:'chat',nome:'Pe
 test('strict validation; no free clinical data',()=>{
   assert.ok(validateRequest(body));
   assert.equal(validateRequest({...body,especialidade:'ginecologia'}).especialidade,'ginecologia');
+  assert.equal(validateRequest({...body,especialidade:'ortopedia'}).especialidade,'ortopedia');
   assert.equal(validateRequest({...body,especialidade:'cardiologia'}),null);
   assert.equal(validateRequest({...body,contato:'(98) 99999-1234'}).contato, '+5598999991234');
   for (const invalid of [{nome:'<script>'},{nome:'\n'},{contato:'invalid'},{consentimento:false},{preferencia:'segunda'},{modalidade:'presencial'},{request_id:'bad'},{sintoma:'bad'}]) assert.equal(validateRequest({...body,...invalid}),null);
@@ -94,4 +95,13 @@ test('dedicated doctor is validated, included in idempotent retries and cannot s
   assert.equal((await f.post({...body,especialista_id:7})).status,200);
   assert.equal((await f.post(body)).status,409);assert.equal(f.sent.length,1);
  }finally{f.close();}
+});
+
+test('orthopaedics uses the existing no-payment interest flow',async()=>{
+ const f=await fixture();try{
+  const r=await f.post({...body,especialidade:'ortopedia'});assert.equal(r.status,200);
+  assert.equal(f.rows.get(id).especialidade,'ortopedia');assert.equal(f.rows.get(id).status,'pendente');
+  assert.equal(f.sent.length,1);assert.ok(!JSON.stringify(f.sent[0]).includes('ortopedia'));
+  assert.equal((await f.post({...body,especialidade:'ortopedia'})).status,200);assert.equal(f.sent.length,1);
+ }finally{f.close()}
 });

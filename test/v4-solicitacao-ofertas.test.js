@@ -11,6 +11,7 @@ test('eligibility maps only supported verified specialties',()=>{
  assert.equal(especialidadeOfertaV4('Ginecologia e Obstetrícia'),'ginecologia');
  assert.equal(especialidadeOfertaV4('Endocrinologia e Metabologia'),'endocrinologia');
  assert.equal(especialidadeOfertaV4('Psiquiatria'),'psiquiatria');
+ assert.equal(especialidadeOfertaV4('Ortopedia e Traumatologia'),'ortopedia');
  assert.equal(especialidadeOfertaV4('Clínica Médica'),null);
 });
 test('estado da oferta: expiração jamais equivale a confirmação ou libera pagamento incerto',()=>{
