@@ -30,9 +30,23 @@ test('valores por atendimento em centavos inteiros com half-up', () => {
 });
 
 test('classificação de faixa por nome/e-mail', () => {
-  assert.equal(classificarFaixaMedico({ nome: 'Kívia Souza' }, ADMIN), 'reduzida');
-  assert.equal(classificarFaixaMedico({ nome: 'Dra. Victória Lima' }, ADMIN), 'reduzida');
-  assert.equal(classificarFaixaMedico({ nome: 'X', nome_exibicao: 'Dra. Victoria' }, ADMIN), 'reduzida');
+  // Nomes reais cadastrados (lista 55% confirmada em 26/12/2026).
+  const reais55 = [
+    ['Gabriel Moreira Lima Bomfim Macedo', 'Dr. Gabriel Bomfim'],
+    ['Gabriela Coutinho Amorim Carneiro', 'Dra. Gabriela Coutinho A. Carneiro'],
+    ['Kivia Ariana Rodrigues Vieira', 'Dra. Kivia Ariana Vieira'],
+    ['Mariana Queiroz Paiva', 'Mariana Queiroz'],
+    ['Vivian Santiago Ferreira', 'Dra. Vívian Santiago'],
+    ['Victória de Menezes Sá Lazera', 'Dra. Victória Lazera'],
+  ];
+  for (const [nome, nome_exibicao] of reais55) {
+    assert.equal(classificarFaixaMedico({ nome, nome_exibicao }, ADMIN), 'reduzida', nome);
+  }
+  // Homônimos parciais continuam em 70%.
+  assert.equal(classificarFaixaMedico({ nome: 'Thacylla Victoria de Jesus Mota', nome_exibicao: 'Dra. Thacylla Mota' }, ADMIN), 'padrao');
+  assert.equal(classificarFaixaMedico({ nome: 'Mariana Martins Castro', nome_exibicao: 'Dra. Mariana Martins' }, ADMIN), 'padrao');
+  assert.equal(classificarFaixaMedico({ nome: 'Mariana souza lins da silva', nome_exibicao: 'Mariana Silva' }, ADMIN), 'padrao');
+  assert.equal(classificarFaixaMedico({ nome: 'MAURICIO ALAN BOMFIM DE SOUZA FILHO' }, ADMIN), 'padrao');
   assert.equal(classificarFaixaMedico({ nome: 'Gabriel Bomfim' }, ADMIN), 'reduzida');
   assert.equal(classificarFaixaMedico({ nome: 'Gabriel Santos' }, ADMIN), 'padrao');
   assert.equal(classificarFaixaMedico({ nome: 'Gabriela Coutinho Amorim Carneiro', nome_exibicao: 'Dra. Gabriela Coutinho A. Carneiro' }, ADMIN), 'reduzida');
@@ -84,7 +98,7 @@ test('resumo agregado: totais, dia, quinzena e sem dados sensíveis', () => {
     ok('2026-11-17', { status_atendimento: '🔇 Sem resposta do paciente' }),
   ];
   const r = montarResumoGanhos({
-    medico: { nome: 'Kivia Teste', email: 'k@example.test' }, rows, hojeIso: '2026-11-17',
+    medico: { nome: 'Kivia Ariana Teste', email: 'k@example.test' }, rows, hojeIso: '2026-11-17',
     adminEmail: ADMIN, agora: new Date('2026-11-17T12:00:00Z'),
   });
   assert.equal(r.natureza, 'estimativa');

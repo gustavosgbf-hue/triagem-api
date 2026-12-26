@@ -3,7 +3,8 @@
 // Regra autorizada pelo dono em 17/11/2026:
 //   - vigência: atendimentos encerrados a partir de 2026-11-16 00:00 America/Fortaleza;
 //   - base: preço da consulta clínica R$ 49,90 (4990 centavos);
-//   - faixa "reduzida" (Kivia, Victoria/Victória, Gabriel Bomfim, Gabriela Coutinho): 55% → 2745 centavos (half-up);
+//   - faixa "reduzida" (Gabriel Bomfim, Gabriela Coutinho, Kivia Ariana, Mariana Queiroz,
+//     Vivian Santiago, Victória Lazera): 55% → 2745 centavos (half-up). Lista confirmada pelo dono em 26/12/2026;
 //   - faixa "padrão" (demais médicos): 70% → 3493 centavos;
 //   - médico admin: 4990 centavos (bruto integral).
 //
@@ -46,10 +47,13 @@ export function classificarFaixaMedico(medico, adminEmail) {
   if (adminEmail && email && email === String(adminEmail).trim().toLowerCase()) return "admin";
   const nome = normalizarTextoGanhos(`${medico?.nome || ""} ${medico?.nome_exibicao || ""}`);
   const palavras = new Set(nome.split(" ").filter(Boolean));
-  if (palavras.has("kivia")) return "reduzida";
-  if (palavras.has("victoria")) return "reduzida";
-  if (palavras.has("gabriel") && palavras.has("bomfim")) return "reduzida";
-  if (palavras.has("gabriela") && palavras.has("coutinho")) return "reduzida";
+  const tem = (...ps) => ps.every((x) => palavras.has(x));
+  if (tem("gabriel", "bomfim")) return "reduzida";
+  if (tem("gabriela", "coutinho")) return "reduzida";
+  if (tem("kivia", "ariana")) return "reduzida";
+  if (tem("mariana", "queiroz")) return "reduzida";
+  if (tem("vivian", "santiago")) return "reduzida";
+  if (tem("victoria", "lazera")) return "reduzida";
   return "padrao";
 }
 

@@ -28,7 +28,7 @@ test("admin: empresa fica com 100% antes de taxas", () => {
 test("repasse usa a faixa real do backend (padrão e reduzida)", () => {
   const padrao = calcularMargemConsulta({ at: base, medico: { email: "a@x.com", nome: "Fulano Silva" }, adminEmail: ADMIN, taxas: comTaxas });
   assert.equal(padrao.repasseCentavos, valorPorAtendimentoCentavos("padrao"));
-  const reduzida = calcularMargemConsulta({ at: base, medico: { email: "k@x.com", nome: "Kivia Souza" }, adminEmail: ADMIN, taxas: comTaxas });
+  const reduzida = calcularMargemConsulta({ at: base, medico: { email: "k@x.com", nome: "Kivia Ariana Souza" }, adminEmail: ADMIN, taxas: comTaxas });
   assert.equal(reduzida.repasseCentavos, valorPorAtendimentoCentavos("reduzida"));
   assert.ok(reduzida.margemCentavos > padrao.margemCentavos);
 });
