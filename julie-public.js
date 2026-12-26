@@ -36,25 +36,59 @@ function menu(alreadyGreeted=false) {
   return buttons(alreadyGreeted ? "Como posso ajudar agora? 💚" : "Oi! Sou a Julie, da ConsultaJá24h. 💚\n\nComo posso ajudar você hoje?","menu",menuButtons);
 }
 export function specialistReply(rows, specialty) {
-  const title = specialty==="all" ? "especialistas" : specialty;
+  const title = specialty==="all" ? "especialistas" : (rows[0]?.area || specialty.replaceAll("-"," "));
   const format = new Intl.DateTimeFormat("pt-BR",{timeZone:"America/Fortaleza",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
   const money = new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
-  const sorted=[...rows].sort((a,b)=>(a.disponibilidade?.[0]||"z").localeCompare(b.disponibilidade?.[0]||"z"));
-  const parts=sorted.slice(0,3).map(e=>{
-    const times = (e.disponibilidade||[]).filter(x=>Number.isFinite(new Date(x).getTime()) && new Date(x).getTime()>Date.now()).slice(0,3);
+  const profiles=rows.map(e=>({
+    ...e,nome_exibicao:e.name||e.nome_exibicao,especialidade:e.area||e.especialidade,
+    disponibilidade:e.agendavel===false?[]:(e.horarios||e.disponibilidade||[])
+  }));
+  if(!profiles.length)return buttons("Não encontrei profissionais de "+title+" publicados no catálogo neste momento.\n\nPode me dizer outra especialidade que procura.","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
+  const note="\n\nDiga a especialidade que procura. Veja os perfis em "+JULIE_PUBLIC_LINKS.consultation+"\nHorários apenas mediante confirmação.";
+  let parts=[];
+  if(specialty==="all"){
+    const groups=new Map();
+    for(const e of profiles){const a=e.especialidade||'Especialistas';if(!groups.has(a))groups.set(a,[]);groups.get(a).push(e.nome_exibicao);}
+    parts=[...groups].map(([a,names])=>"*"+a+"*\n"+names.join("\n"));
+    const full="Especialidades e profissionais da ConsultaJá24h: 💚\n\n"+parts.join("\n\n")+note;
+    if(full.length>1024)parts=[...groups].map(([a,names])=>"• "+a+" ("+names.length+")");
+    const prefix="Especialidades e profissionais da ConsultaJá24h: 💚\n\n";
+    // Whole lines only; never cut names or imply all doctors are available now.
+    const shown=[];for(const p of parts){if((prefix+[...shown,p].join("\n\n")+note).length>1024)break;shown.push(p);}
+    const final=prefix+shown.join("\n\n")+note;
+    return buttons(final,"specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
+  }
+  const sorted=[...profiles].sort((a,b)=>(a.disponibilidade?.[0]||"z").localeCompare(b.disponibilidade?.[0]||"z"));
+  parts=sorted.map(e=>{
+    const times=e.disponibilidade.filter(x=>Number.isFinite(new Date(x).getTime())&&new Date(x).getTime()>Date.now()).slice(0,3);
+    const priceLines=e.prices?[
+      e.prices.chat?"Chat: "+e.prices.chat:"",
+      e.prices.video?"Vídeo: "+e.prices.video:""
+    ].filter(Boolean).join(" · "):Number(e.valor_consulta)>0?"Consulta: "+money.format(Number(e.valor_consulta)):"";
     return [
-      "*"+e.nome_exibicao+"* · "+e.especialidade,
-      e.crm ? "CRM-"+(e.uf||"") + " " + e.crm + (e.rqe ? " · RQE " + e.rqe : "") : "",
-      Number(e.valor_consulta)>0 ? "Consulta: "+money.format(Number(e.valor_consulta)) : "",
-      times.length ? "Próximos horários: "+times.map(x=>format.format(new Date(x))).join(" · ") : "Sem horários agendáveis disponíveis no momento."
+      "*"+e.nome_exibicao+"* · "+(e.specialty||e.especialidade),
+      e.credentials||(e.crm?"CRM-"+(e.uf||"")+" "+e.crm+(e.rqe?" · RQE "+e.rqe:""):""),
+      priceLines,
+      times.length?"Próximos horários: "+times.map(x=>format.format(new Date(x))).join(" · "):
+        "Perfil publicado; sem horários agendáveis confirmados no momento."
     ].filter(Boolean).join("\n");
   });
-  const prefix=parts.length
-    ? "Estas são as opções que encontrei no catálogo: 💚\n\n"+parts.join("\n\n")
-    : "Não encontrei profissionais de "+title+" publicados no catálogo neste momento.";
-  const note=parts.length?"\n\nOs horários estão sujeitos à confirmação. Quer saber sobre alguma especialidade? Pode me dizer qual.":"\n\nPode me dizer outra especialidade que procura.";
-  const reply=(prefix+note).slice(0,1024);
-  return buttons(reply,"specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
+  const prefix="Estas são as opções que encontrei no catálogo: 💚\n\n";
+  const shown=[];
+  for(const part of parts){
+    if((prefix+[...shown,part].join("\n\n")+note).length>1024)break;
+    shown.push(part);
+  }
+  return buttons(prefix+shown.join("\n\n")+note,"specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
+}
+function reconhecerAreaPublicada(text,rows){
+ const t=normalize(text).replace(/[^a-z0-9]+/g," ").trim();
+ if(!t)return null;
+ for(const row of rows){
+   const terms=[row.key,row.area,row.specialty].filter(Boolean).map(v=>normalize(v).replace(/[^a-z0-9]+/g," ").trim()).filter(v=>v.length>=5);
+   if(terms.some(v=>(" "+t+" ").includes(" "+v+" ")))return row.key;
+ }
+ return null;
 }
 export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false}={}) {
   const t=normalize(input);
@@ -141,9 +175,19 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
     const explicit = specialistIntent(text);
     const followup = currentSpecialty && /\b(agora|hoje|amanha|proximo|proximos|horario|horarios|tem vaga|quanto custa|preco|valor|rqe|crm|medico|medica)\b/.test(said);
     const genericQuestion = explicit === "all" && said !== "julie_especialistas" && !/\b(especialistas?|especialidades|agendar|agendamento)\b/.test(said);
-    const specialty = (genericQuestion && followup ? currentSpecialty : explicit) || (followup ? currentSpecialty : null);
+    let specialty = (genericQuestion && followup ? currentSpecialty : explicit) || (followup ? currentSpecialty : null);
+    let found;
+    // A newly published area need not be manually added to the intent aliases.
+    // Only look up free-text specialty in an existing catalog conversation, never in human pause/support.
+    if(lookupSpecialists && !specialty && currentSpecialty==="all" && response.kind==="unrecognized"){
+      try{
+        const all=await lookupSpecialists("all");
+        specialty=reconhecerAreaPublicada(said,all);
+        if(specialty)found=all.filter(p=>p.key===specialty);
+      }catch{/* Unknown message remains silent on lookup failure. */}
+    }
     if (lookupSpecialists && specialty && ["specialists","menu","consultation","unrecognized"].includes(response.kind)) {
-      try { response = specialistReply(await lookupSpecialists(specialty), specialty); } catch { response = buttons("Não consegui consultar a agenda agora. Você pode tentar novamente ou falar com a equipe.","specialists_unavailable",[["julie_especialistas","Tentar novamente"],["julie_humano","Falar com equipe"]]); }
+      try { response = specialistReply(found||await lookupSpecialists(specialty), specialty); } catch { response = buttons("Não consegui consultar a agenda agora. Você pode tentar novamente ou falar com a equipe.","specialists_unavailable",[["julie_especialistas","Tentar novamente"],["julie_humano","Falar com equipe"]]); }
     }
     // Hard quota per number. It also avoids loops with accidental inbound echoes.
     const previousWindow = new Date(row.window_started_at).getTime();
