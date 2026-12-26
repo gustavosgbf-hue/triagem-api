@@ -12177,6 +12177,12 @@ app.get("/api/stripe/config", (_req, res) => {
   res.json({ ok: true, enabled, publishableKey: enabled ? publishableKey : null, mode: enabled ? "live" : "not_ready" });
 });
 
+// Paciente sem e-mail: a sessão da Stripe precisa de um e-mail para confirmar. Usamos um endereço técnico ligado
+// ao atendimento, no mesmo padrão do Pix (paciente.<cpf>@consultaja24h.com.br). Gerado só no servidor.
+function emailTecnicoCartao(atendimentoId) {
+  return `cartao.${Number.parseInt(String(atendimentoId), 10)}@consultaja24h.com.br`;
+}
+
 app.post("/api/stripe/checkout-session", rlGeral, async (req, res) => {
   try {
     if (!stripeCartaoProntoProducao()) return res.status(503).json({ ok: false, error: "Pagamento com cartão temporariamente indisponível" });
@@ -12201,7 +12207,7 @@ app.post("/api/stripe/checkout-session", rlGeral, async (req, res) => {
       try {
         const existing = await stripe.checkout.sessions.retrieve(existingId);
         if (existing.status === "open" && existing.client_secret) {
-          return res.json({ ok: true, reused: true, sessionId: existing.id, clientSecret: existing.client_secret });
+          return res.json({ ok: true, reused: true, sessionId: existing.id, clientSecret: existing.client_secret, emailTecnico: emailTecnicoCartao(atendimentoId), emailFixo: !!existing.customer_email });
         }
         if (existing.payment_status === "paid") {
           const paymentIntentId = typeof existing.payment_intent === "string" ? existing.payment_intent : existing.payment_intent?.id;
@@ -12234,7 +12240,7 @@ app.post("/api/stripe/checkout-session", rlGeral, async (req, res) => {
       `UPDATE fila_atendimentos SET stripe_checkout_session_id=$2,pagamento_metodo='cartao' WHERE id=$1 AND pagamento_status='pendente'`,
       [atendimentoId, session.id]
     );
-    return res.json({ ok: true, sessionId: session.id, clientSecret: session.client_secret });
+    return res.json({ ok: true, sessionId: session.id, clientSecret: session.client_secret, emailTecnico: emailTecnicoCartao(atendimentoId), emailFixo: !!session.customer_email });
   } catch (e) {
     console.error("[STRIPE] Criar Checkout Session:", e?.raw?.message || e.message);
     return res.status(500).json({ ok: false, error: e?.raw?.message || "Não foi possível iniciar o pagamento com cartão" });
