@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
 import {removerOcupados} from './agenda-slots.js';
+import {permiteChatAgendadoV4} from './v4-modalidades.js';
 
 const HOUR=3600000, MIN=60000;
 export const MAX_OFERTAS_POR_SOLICITACAO=12;
@@ -89,6 +90,7 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
   }
   app.get('/api/especialista/v4/solicitacoes',noStore,authEspecialista,wrap(async(req,res)=>{
     const m=await medico(pool,req.especialistaId);
+    if(!permiteChatAgendadoV4(m))return res.json({ok:true,solicitacoes:[],slots:[],valor_centavos:null,somente_video_agendado:true});
     const range=slots(m).filter(x=>+new Date(x)>now()+40*MIN&&+new Date(x)<now()+7*24*HOUR).slice(0,50);
     let disponiveis=[];
     if(range.length&&ocupados){
@@ -107,8 +109,10 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     if(!['pix','cartao'].some(m=>gateway.ready(m)))throw fail(503,'Pagamento temporariamente indisponível.');
     if(!uuid.test(id)||!Number.isFinite(+horario)||+horario%MIN!==0||+horario<now()+40*MIN||+horario>now()+7*24*HOUR)throw fail(400,'Escolha um horário disponível com pelo menos 40 minutos de antecedência.');
     const m=await medico(pool,req.especialistaId);
+    if(!permiteChatAgendadoV4(m))throw fail(403,'Este perfil aceita somente vídeo agendado.');
     const resv=await reservarSlotAtomico('especialistas',m.id,horario.toISOString(),async db=>{
       const current=await medico(db,m.id,true);
+      if(!permiteChatAgendadoV4(current))throw fail(403,'Este perfil aceita somente vídeo agendado.');
       if(!slots(current).some(s=>+new Date(s)===+horario))throw fail(409,'Horário fora da sua disponibilidade.');
       const sr=await db.query("SELECT id,nome,contato,especialidade,modalidade,status,especialista_id FROM solicitacoes_especialistas WHERE id=$1 FOR UPDATE",[id]);
       const s=sr.rows[0];

@@ -52,6 +52,13 @@ test('PostgreSQL isolado: aceite, entrega, reserva concorrente, Pix, Stripe e vÃ
  const doc={'x-test-doc':'1'}, admin={'x-test-admin':'ok'}, list='/api/especialista/v4/solicitacoes', adm='/api/admin/especialistas/v4/ofertas', base='/api/especialistas/v4/oferta/';
  assert.equal((await http(list)).status,401);assert.equal((await http(list,undefined,{'x-test-doc':'2'})).status,403);
  assert.equal((await http(adm)).status,403);
+ await pool.query("UPDATE especialistas SET v4_config=v4_config||$1::jsonb WHERE id=1",[JSON.stringify({somenteVideoAgendado:true,videoCentavos:29990})]);
+ const bloqueado=await http(list,undefined,doc);
+ assert.equal(bloqueado.status,200);assert.deepEqual(bloqueado.d.solicitacoes,[]);assert.equal(bloqueado.d.somente_video_agendado,true);
+ assert.equal((await http(list+'/'+reqId+'/aceitar',{horario:slot},doc)).status,403);
+ assert.equal(Number((await pool.query('SELECT count(*) FROM agendamentos_especialistas')).rows[0].count),0);assert.equal(sent.length,0);assert.equal(calls.length,0);
+ await pool.query("UPDATE especialistas SET v4_config=v4_config||$1::jsonb WHERE id=1",[JSON.stringify({somenteVideoAgendado:false})]);
+
  const l=await http(list,undefined,doc);assert.equal(l.d.solicitacoes.length,3);assert.equal(l.d.slots.length,2);assert(!JSON.stringify(l.d).includes('example.invalid'));
  const target=await http(list,undefined,{'x-test-doc':'4'});assert(target.d.solicitacoes.some(s=>s.id===targetId));assert(!l.d.solicitacoes.some(s=>s.id===targetId));
  assert.equal((await http(list+'/'+targetId+'/aceitar',{horario:slot},doc)).status,404);

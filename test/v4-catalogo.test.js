@@ -9,6 +9,7 @@ test('catalog projects only public fields, verifies modality and first-party ima
  assert.equal(fotoPublicaV4('https://evil.test/especialistas/1_123456.webp',1),null);
  assert.equal(fotoPublicaV4('https://arquivos.consultaja24h.com.br/especialistas/2_123456.webp',1),null);
  assert.equal(perfilPublicoV4({...fixture,rqe:''},config),null);
+ assert.equal(perfilPublicoV4({...fixture,v4_config:{somenteVideoAgendado:true}},config),null);
 });
 test('PostgreSQL isolated: public catalog excludes hidden/unverified/legacy and rejects mismatched targets', {skip:!process.env.V4_CATALOGO_TEST_DB},async()=>{
  const pool=new pg.Pool({connectionString:process.env.V4_CATALOGO_TEST_DB});let srv,enabled=true;
@@ -21,6 +22,11 @@ test('PostgreSQL isolated: public catalog excludes hidden/unverified/legacy and 
   srv=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s))});
   const get=()=>fetch('http://127.0.0.1:'+srv.address().port+'/api/especialistas/v4/catalogo').then(r=>r.json());
   assert.deepEqual((await get()).especialistas.map(r=>r.id),[1]);
+  await pool.query("UPDATE especialistas SET v4_config=$1::jsonb WHERE id=1",[JSON.stringify({somenteVideoAgendado:true})]);
+  assert.deepEqual((await get()).especialistas,[]);
+  assert.equal(await validarDestinoV4(pool,{especialista_id:1,especialidade:'psiquiatria',modalidade:'chat'},opts),false);
+  await pool.query("UPDATE especialistas SET v4_config='{}'::jsonb WHERE id=1");
+
   const valid=(id,especialidade='psiquiatria',modalidade='chat')=>validarDestinoV4(pool,{especialista_id:id,especialidade,modalidade},opts);
   assert.equal(await valid(1),true);for(const id of [2,3,4,5,999])assert.equal(await valid(id),false);
   assert.equal(await valid(1,'ginecologia'),false);assert.equal(await valid(1,'psiquiatria','video'),false);

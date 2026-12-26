@@ -9,7 +9,7 @@ import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.
 import { registerSolicitacoesEspecialistas } from "./especialista-solicitacoes.js";
 import { registrarOfertasEspecialistas, migrarOfertas, ofertaReservaAtiva, especialidadeOfertaV4 } from "./v4-solicitacao-ofertas.js";
 import fs from "fs";
-import { configurarModalidades, precificarModalidade, calcularUpgrade, calcularRepasse, tipoRelatorio } from "./v4-modalidades.js";
+import { configurarModalidades, precificarModalidade, calcularUpgrade, calcularRepasse, tipoRelatorio, somenteVideoAgendadoV4, permiteChatAgendadoV4, configurarPoliticaModalidadeV4 } from "./v4-modalidades.js";
 import { permissoesPainelV4 } from "./painel-unificado-acesso.js";
 import https from "https";
 import os from "os";
@@ -8812,6 +8812,7 @@ app.get('/api/especialistas/v4/modalidades/:especialistaId', rlGeral, async(req,
     const {rows}=await pool.query('SELECT valor_consulta,v4_config,ativo,visivel FROM especialistas WHERE id=$1',[id]);
     if(!rows[0]?.ativo||rows[0].visivel!==true)return res.status(404).json({ok:false,error:'Especialista indisponível'});
     const c=v4ConfigEspecialista(rows[0]);
+    if(somenteVideoAgendadoV4(rows[0]))return res.json({ok:true,modalidades:[{id:'video',nome:'Videochamada agendada',valor_centavos:c.videoCentavos,disponivel:false}],somente_video_agendado:true});
     return res.json({ok:true,modalidades:[{id:'chat',nome:'Chat',valor_centavos:c.chatCentavos,disponivel:true},{id:'video',nome:'Videochamada + chat',valor_centavos:c.videoCentavos,disponivel:v4VideoLiberado()}]});
   }catch(e){return res.status(503).json({ok:false,error:'Preço indisponível'});}
 });
@@ -8821,7 +8822,7 @@ app.put('/api/admin/especialista/:id/v4-config', checkAdmin, async(req,res)=>{
   try{
     const id=idProfissional(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Especialista inválido'});
     const {chatCentavos,videoCentavos,repassePercentual}=req.body||{};
-    const c=configurarModalidades({chatCentavos,videoCentavos,repassePercentual});
+    const c={...configurarModalidades({chatCentavos,videoCentavos,repassePercentual}),...configurarPoliticaModalidadeV4(req.body)};
     const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2 RETURNING id,v4_config`,[JSON.stringify(c),id]);
     if(!rows.length)return res.status(404).json({ok:false,error:'Especialista não encontrado'});
     return res.json({ok:true,config:rows[0].v4_config});
@@ -9166,7 +9167,7 @@ async function enviarAvisoOfertaV4({to,subject,html,key}){
 async function notificarNovaSolicitacaoV4({id,especialidade,modalidade,especialista_id}){
   if(!v4OfertasEnabled()||!especialidadeOfertaV4(especialidade)||modalidade!=='chat')return;
   const {rows}=await pool.query("SELECT id,email,especialidade,v4_config,visivel FROM especialistas WHERE ativo=true AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL AND senha_hash IS NOT NULL AND COALESCE(rqe,'')<>'' AND COALESCE(email,'')<>''");
-  await Promise.allSettled(rows.filter(m=>preferenciasV4(m.v4_config).email&&(!especialista_id||(Number(m.id)===Number(especialista_id)&&m.visivel===true))&&especialidadeOfertaV4(m.especialidade)===especialidadeOfertaV4(especialidade)).map(m=>enviarAvisoOfertaV4({to:m.email,subject:'ConsultaJá24h | Nova solicitação de horário',html:'<p>Uma solicitação de atendimento está disponível. Acesse seu painel para conferir a preferência e oferecer um horário.</p><p><a href="https://painel.consultaja24h.com.br/">Abrir painel</a></p>',key:'solicitacao-v4-'+id+'-'+m.id})));
+  await Promise.allSettled(rows.filter(m=>permiteChatAgendadoV4(m)&&preferenciasV4(m.v4_config).email&&(!especialista_id||(Number(m.id)===Number(especialista_id)&&m.visivel===true))&&especialidadeOfertaV4(m.especialidade)===especialidadeOfertaV4(especialidade)).map(m=>enviarAvisoOfertaV4({to:m.email,subject:'ConsultaJá24h | Nova solicitação de horário',html:'<p>Uma solicitação de atendimento está disponível. Acesse seu painel para conferir a preferência e oferecer um horário.</p><p><a href="https://painel.consultaja24h.com.br/">Abrir painel</a></p>',key:'solicitacao-v4-'+id+'-'+m.id})));
 }
 const gatewayOfertaV4=criarGatewayOfertaV4({stripe,stripeReady:()=>process.env.ESPECIALISTAS_V4_CARTAO_LIBERADO==='1'&&stripeCartaoProntoProducao(),pagbankToken:PAGBANK_TOKEN,pixReady:()=>process.env.ESPECIALISTAS_V4_PIX_LIBERADO==='1',pagbankUrl:PAGBANK_URL,consultarPedido:consultarPedidoPagBank,apiUrl:process.env.API_URL||'https://triagem-api.onrender.com',siteUrl:process.env.SITE_URL||'https://consultaja24h.com.br'});
 
@@ -9367,13 +9368,14 @@ app.patch('/api/admin/especialista/:id/disponibilidade', checkAdmin, async (req,
 });
 
 app.get('/api/especialista/v4/preferencias',authEspecialista,async(req,res)=>{
-  try{const {rows}=await pool.query(`SELECT v4_config FROM especialistas WHERE id=$1`,[req.especialistaId]);return res.json({ok:true,aceita_upgrade:rows[0]?.v4_config?.aceitaUpgrade===true});}
+  try{const {rows}=await pool.query(`SELECT v4_config FROM especialistas WHERE id=$1`,[req.especialistaId]);return res.json({ok:true,aceita_upgrade:!somenteVideoAgendadoV4(rows[0])&&rows[0]?.v4_config?.aceitaUpgrade===true,somente_video_agendado:somenteVideoAgendadoV4(rows[0])});}
   catch(e){return res.status(503).json({ok:false,error:'Preferências indisponíveis'});}
 });
 app.patch('/api/especialista/v4/preferencias',authEspecialista,async(req,res)=>{
   try{
     if(typeof req.body?.aceita_upgrade!=='boolean')return res.status(400).json({ok:false,error:'Preferência inválida'});
-    const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2 RETURNING id`,[JSON.stringify({aceitaUpgrade:req.body.aceita_upgrade}),req.especialistaId]);
+    const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2 AND (NOT $3::boolean OR COALESCE(v4_config->'somenteVideoAgendado','false'::jsonb)<>'true'::jsonb) RETURNING id`,[JSON.stringify({aceitaUpgrade:req.body.aceita_upgrade}),req.especialistaId,req.body.aceita_upgrade]);
+    if(!rows.length)return res.status(409).json({ok:false,error:'Preferência indisponível neste perfil.'});
     return res.json({ok:!!rows.length,aceita_upgrade:req.body.aceita_upgrade});
   }catch(e){return res.status(503).json({ok:false,error:'Não foi possível salvar'});}
 });
