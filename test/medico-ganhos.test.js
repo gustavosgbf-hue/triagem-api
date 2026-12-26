@@ -126,7 +126,7 @@ test('SQL não seleciona PII e filtra pelo médico do token', () => {
   assert.match(SQL_GANHOS_MEDICO, /NOT LIKE 'renovacao%'/);
 });
 
-function rota(token, medicoRow) {
+function rota(token, medicoRow, pagos = [], atendimentos = [ok('2026-11-16')]) {
   let handler;
   const calls = [];
   const app = { get: (path, _mw, h) => { assert.equal(path, '/api/medico/ganhos'); handler = h; } };
@@ -134,7 +134,8 @@ function rota(token, medicoRow) {
     async query(sql, params) {
       calls.push({ sql, params });
       if (sql.includes('FROM medicos')) return { rows: medicoRow ? [medicoRow] : [] };
-      return { rows: [ok('2026-11-16')] };
+      if (sql.includes('FROM medico_repasses_registros')) return { rows: pagos };
+      return { rows: atendimentos };
     },
   };
   registrarRotaGanhosMedico(app, { pool, checkMedico: () => {}, adminEmail: ADMIN });
@@ -155,4 +156,27 @@ test('rota usa id do JWT, ignora query e rejeita tokens não médicos', async ()
   }
   assert.equal((await rota({ id: 7, email: 'outro@example.test' }, m).run()).statusCode, 403);
   assert.equal((await rota({ id: 7, email: 'f@example.test' }, null).run()).statusCode, 403);
+});
+
+test('repasse pago conserva total e contagem registrados, mesmo após recálculo', async () => {
+  const m = { nome: 'Kivia Ariana Teste', email: 'f@example.test' };
+  const pagos = [
+    { periodo:'2026-11-Q2', valor_centavos:3493, atendimentos:1, pago_em:'2026-12-01T12:00:00Z' },
+    { periodo:'2026-12-Q1', valor_centavos:6986, atendimentos:2, pago_em:'2026-12-16T12:00:00Z' }
+  ];
+  const result = rota({ id:7,email:m.email },m,pagos);
+  const res = await result.run();
+  assert.equal(res.statusCode,200);
+  const q = res.body.quinzenas.find(q=>q.id==='2026-11-Q2');
+  assert.equal(q.valor_centavos,2745);
+  assert.equal(q.valor_registrado_centavos,3493);
+  assert.equal(q.atendimentos_registrados,1);
+  assert.equal(q.registrado_pago,true);
+  assert.equal(q.divergencia,true);
+  const anterior = res.body.quinzenas.find(q=>q.id==='2026-12-Q1');
+  assert.equal(anterior.valor_registrado_centavos,6986);
+  assert.equal(anterior.atendimentos_registrados,2);
+  assert.equal(res.body.total_pendente_centavos,0);
+  assert.deepEqual(result.calls[2].params,[7]);
+  assert.doesNotMatch(JSON.stringify(res.body),/f@example.test|medico_id|registrado_por/);
 });

@@ -261,12 +261,25 @@ export function registrarRotaGanhosMedico(app, { pool, checkMedico, adminEmail }
         if (e.code!=='42P01') throw e;
       }
       const mapa=new Map(pagos.map(p=>[String(p.periodo),p]));
+      // Um repasse quitado é um fato histórico, distinto da estimativa recalculada.
+      // Inclui também quinzenas pagas que perderam todos os atendimentos elegíveis.
+      const ids = new Set(resumo.quinzenas.map(q=>q.id));
+      for(const pago of pagos){
+        const m = /^(20\d{2})-(0[1-9]|1[0-2])-Q([12])$/.exec(String(pago.periodo));
+        if(!m || ids.has(pago.periodo)) continue;
+        const data = m[1]+'-'+m[2]+'-'+(m[3]==='1'?'01':'16');
+        if(data < GANHOS_INICIO_DATA) continue;
+        resumo.quinzenas.push({...quinzenaDe(data),atendimentos:0,valor_centavos:0,
+          data_pagamento:null,data_pagamento_status:"registro_historico"});
+      }
       resumo.quinzenas=resumo.quinzenas.map(q=>{
         const pago=mapa.get(q.id);
         return {...q, situacao:pago?"pago_registrado":"pendente_estimado",
           registrado_pago:!!pago, pago_em:pago?.pago_em||null,
+          valor_registrado_centavos:pago?Number(pago.valor_centavos):null,
+          atendimentos_registrados:pago?Number(pago.atendimentos):null,
           divergencia:!!pago&&(Number(pago.valor_centavos)!==q.valor_centavos||Number(pago.atendimentos)!==q.atendimentos)};
-      });
+      }).sort((a,b)=>b.id.localeCompare(a.id));
       resumo.total_pendente_centavos=resumo.quinzenas.filter(q=>!q.registrado_pago).reduce((sum,q)=>sum+q.valor_centavos,0);
       const periodoAtual=quinzenaDe(dataIsoNoFuso());
       const atual=resumo.quinzenas.find(q=>q.id===periodoAtual.id);
