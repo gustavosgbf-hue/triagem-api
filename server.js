@@ -3666,6 +3666,13 @@ app.get("/api/pagamento/elegibilidade/:atendimentoId", async (req, res) => {
   }
 });
 
+function cpfDigitosValidos(valor) {
+  const c = String(valor || "").replace(/\D/g, "");
+  if (c.length !== 11 || /^(\d)\1{10}$/.test(c)) return false;
+  const dv = (base) => { let soma = 0; for (let i = 0; i < base.length; i++) soma += Number(base[i]) * (base.length + 1 - i); const r = soma % 11; return r < 2 ? 0 : 11 - r; };
+  return dv(c.slice(0, 9)) === Number(c[9]) && dv(c.slice(0, 10)) === Number(c[10]);
+}
+
 app.post("/api/pagbank/order", async (req, res) => {
   try {
     const {
@@ -3674,6 +3681,11 @@ app.post("/api/pagbank/order", async (req, res) => {
     } = req.body || {};
     const adsAttribution = normalizarAdsAttribution(req.body?.ads || req.body?.attribution || {}, req);
     if (!nome || !cpf) return res.status(400).json({ ok: false, error: "nome e cpf obrigatorios" });
+    // CPF com dígito verificador errado: o PagBank recusa (40002 em customer.tax_id). Avisa com clareza antes de chamar.
+    if (!cpfDigitosValidos(cpf)) {
+      console.warn("[PAGBANK] Pix recusado antes do envio: CPF inválido");
+      return res.status(400).json({ ok: false, code: "cpf_invalido", error: "O CPF do seu cadastro está incorreto e o banco recusou o Pix. Confira o CPF ou fale com o suporte pelo WhatsApp para corrigir." });
+    }
     if (!PAGBANK_TOKEN) return res.status(503).json({ ok: false, error: "Gateway de pagamento indisponivel" });
     const atendimentoIdNum = parseInt(atendimentoId, 10) || null;
     const configuracao = await buscarConfiguracaoAtendimento(atendimentoIdNum);
@@ -3748,6 +3760,9 @@ app.post("/api/pagbank/order", async (req, res) => {
 
     if (!response.ok) {
       console.error("[PAGBANK] Erro:", JSON.stringify(data));
+      if ((data.error_messages || []).some(e => e?.parameter_name === "customer.tax_id")) {
+        return res.status(400).json({ ok: false, code: "cpf_invalido", error: "O CPF do seu cadastro está incorreto e o banco recusou o Pix. Confira o CPF ou fale com o suporte pelo WhatsApp para corrigir." });
+      }
       return res.status(400).json({ ok: false, error: data.error_messages || "Erro ao criar cobrança" });
     }
 
