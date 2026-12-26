@@ -1,4 +1,5 @@
 import {especialidadeOfertaV4} from './v4-solicitacao-ofertas.js';
+import {permiteChatAgendadoV4} from './v4-modalidades.js';
 
 const campos = 'id,nome_exibicao,especialidade,crm,rqe,uf,bio,foto_url,v4_config';
 const publico = "ativo=true AND visivel=true AND v4_rqe_verificado_em IS NOT NULL AND senha_hash IS NOT NULL AND btrim(COALESCE(rqe,''))<>'' AND btrim(COALESCE(crm,''))<>''";
@@ -9,6 +10,7 @@ export function fotoPublicaV4(url,id){
  }catch{return null;}
 }
 export function perfilPublicoV4(r,config){
+ if(!permiteChatAgendadoV4(r))return null; // Video public offers are not implemented/homologated yet.
  const especialidade=especialidadeOfertaV4(r.especialidade);
  if(!especialidade||!r.nome_exibicao||!/^[0-9]{1,12}$/.test(String(r.crm||''))||!/^[0-9]{1,12}$/.test(String(r.rqe||''))||!/^[A-Z]{2}$/.test(String(r.uf||'')))return null;
  try{

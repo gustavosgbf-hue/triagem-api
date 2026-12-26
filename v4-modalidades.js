@@ -29,3 +29,17 @@ export function tipoRelatorio({modalidade,upgradePago=false}){
 export function podeLiberarVideo({featureHabilitada,upgradeSolicitado,medicoAceita,pagamentoConfirmado,valorPagoCentavos,valorTotalCentavos}){
   return featureHabilitada===true&&upgradeSolicitado===true&&medicoAceita===true&&pagamentoConfirmado===true&&centavos(valorPagoCentavos)!==null&&valorPagoCentavos===valorTotalCentavos;
 }
+
+// Per-professional restriction separate from pricing and global rollout flags.
+// This mode is deliberately blocked from the current public chat-only V4.
+export function somenteVideoAgendadoV4(row) {
+  return row?.v4_config?.somenteVideoAgendado === true;
+}
+export function permiteChatAgendadoV4(row) {
+  return !somenteVideoAgendadoV4(row);
+}
+export function configurarPoliticaModalidadeV4(body) {
+  if (!Object.prototype.hasOwnProperty.call(body || {}, 'somenteVideoAgendado')) return {};
+  if (typeof body.somenteVideoAgendado !== 'boolean') throw Error('Política de modalidade inválida');
+  return body.somenteVideoAgendado ? {somenteVideoAgendado:true,aceitaUpgrade:false} : {somenteVideoAgendado:false};
+}
