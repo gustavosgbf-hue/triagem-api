@@ -159,3 +159,22 @@ test("receives again after 24h of inactivity, not at midnight or during silent i
  assert.equal((await worker.handle("synthetic","Olá")).kind,"human_paused");
  assert.equal((await worker.handle("synthetic","MENU")).kind,"menu");
 });
+
+test("menu live lookup picks newly published area with no manual intent rule",async()=>{
+ const row={paused:false,window_started_at:new Date(),reply_count:0,last_specialty:null,greeted:false,updated_at:new Date()};
+ const pool={async query(sql,p=[]){
+  if(sql.startsWith("SELECT paused,"))return {rows:[row]};
+  if(sql.startsWith("UPDATE julie_public_reception SET updated_at"))row.updated_at=new Date();
+  else if(sql.startsWith("UPDATE julie_public_reception")){row.paused=p[1];row.greeted=true;row.reply_count++;row.updated_at=new Date();if(p[3])row.last_specialty=p[3];else if(p[4])row.last_specialty=null;}
+  return {rows:[],rowCount:1};
+ }};
+ let live=[{key:'psiquiatria',area:'Psiquiatria',name:'Dr. Fictício',agendavel:false,horarios:[]}];
+ const worker=createJuliePublicReception(pool,{lookupSpecialists:async k=>k==='all'?live:live.filter(p=>p.key===k)});
+ assert.doesNotMatch((await worker.handle("synthetic","julie_especialistas")).reply,/Hematologia/);
+ live=[...live,{key:'hematologia',area:'Hematologia',name:'Dra. Fictícia Hema',specialty:'Hematologista',agendavel:false,horarios:[]}];
+ assert.match((await worker.handle("synthetic","julie_especialistas")).reply,/Dra. Fictícia Hema/);
+ assert.match((await worker.handle("synthetic","Hematologia")).reply,/Dra. Fictícia Hema/);
+ assert.equal(row.last_specialty,'hematologia');
+ await worker.handle("synthetic","preciso falar com um atendente");
+ assert.equal((await worker.handle("synthetic","julie_especialistas")).reply,null);
+});

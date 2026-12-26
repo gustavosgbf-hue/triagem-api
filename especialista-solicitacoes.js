@@ -8,10 +8,10 @@ const STATUSES = new Set(['pendente', 'em_contato', 'encerrada']);
 const FIELDS = ['especialidade', 'modalidade', 'nome', 'contato', 'preferencia', 'consentimento', 'request_id', 'especialista_id'];
 const COLUMNS = 'id,especialista_id,especialidade,modalidade,nome,contato,preferencia,status,created_at,updated_at,notificacao_status';
 
-export function validateRequest(body) {
+export function validateRequest(body, {dynamic=false}={}) {
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
       Object.keys(body).some(k => !FIELDS.includes(k))) return null;
-  if (!SPECIALTIES.has(body.especialidade) || !MODALITIES.has(body.modalidade) ||
+  if ((!SPECIALTIES.has(body.especialidade) && !(dynamic && typeof body.especialidade==='string' && /^[a-z][a-z0-9-]{2,89}$/.test(body.especialidade))) || !MODALITIES.has(body.modalidade) ||
       !PREFERENCES.has(body.preferencia) || body.consentimento !== true ||
       typeof body.request_id !== 'string' || !UUID.test(body.request_id) ||
       typeof body.nome !== 'string' || typeof body.contato !== 'string') return null;
@@ -33,13 +33,13 @@ export function validateRequest(body) {
   return {id: body.request_id.toLowerCase(), especialista_id:body.especialista_id??null, especialidade:body.especialidade, modalidade:body.modalidade, nome, contato, preferencia:body.preferencia};
 }
 
-export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchImpl = globalThis.fetch, env = process.env, limiter, onNew, validarDestino=async()=>false} = {}) {
+export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchImpl = globalThis.fetch, env = process.env, limiter, onNew, validarDestino=async()=>false,validarEspecialidade} = {}) {
   let schemaPromise;
   function ensureSchema() {
     if (!schemaPromise) schemaPromise = pool.query(`
       CREATE TABLE IF NOT EXISTS solicitacoes_especialistas (
         id UUID PRIMARY KEY,
-        especialidade TEXT NOT NULL CHECK (especialidade IN ('endocrinologia','psiquiatria','ginecologia','ortopedia')),
+        especialidade TEXT NOT NULL CONSTRAINT solicitacoes_especialistas_especialidade_slug_check CHECK (especialidade ~ '^[a-z][a-z0-9-]{2,89}$'),
         modalidade TEXT NOT NULL CHECK (modalidade IN ('chat','video')),
         nome VARCHAR(120) NOT NULL,
         contato VARCHAR(254) NOT NULL,
@@ -52,23 +52,19 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
       );
       DO $migration$
       BEGIN
-        IF EXISTS (
-          SELECT 1 FROM pg_constraint
-          WHERE conrelid='solicitacoes_especialistas'::regclass
-            AND conname='solicitacoes_especialistas_especialidade_check'
-            AND pg_get_constraintdef(oid) NOT LIKE '%ortopedia%'
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conrelid='solicitacoes_especialistas'::regclass
+            AND conname='solicitacoes_especialistas_especialidade_slug_check'
         ) THEN
           LOCK TABLE solicitacoes_especialistas IN ACCESS EXCLUSIVE MODE;
-          IF EXISTS (
-            SELECT 1 FROM pg_constraint
-            WHERE conrelid='solicitacoes_especialistas'::regclass
-              AND conname='solicitacoes_especialistas_especialidade_check'
-              AND pg_get_constraintdef(oid) NOT LIKE '%ortopedia%'
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conrelid='solicitacoes_especialistas'::regclass
+              AND conname='solicitacoes_especialistas_especialidade_slug_check'
           ) THEN
             ALTER TABLE solicitacoes_especialistas
-              DROP CONSTRAINT solicitacoes_especialistas_especialidade_check,
-              ADD CONSTRAINT solicitacoes_especialistas_especialidade_check
-                CHECK (especialidade IN ('endocrinologia','psiquiatria','ginecologia','ortopedia'));
+              DROP CONSTRAINT IF EXISTS solicitacoes_especialistas_especialidade_check,
+              ADD CONSTRAINT solicitacoes_especialistas_especialidade_slug_check
+                CHECK (especialidade ~ '^[a-z][a-z0-9-]{2,89}$');
           END IF;
         END IF;
       END $migration$;
@@ -105,10 +101,11 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
   const unavailable = res => res.status(503).json({ok:false,error:'Serviço temporariamente indisponível. Tente novamente.'});
   app.get('/api/especialistas/solicitacoes', noStore, (_req,res) => res.sendStatus(404));
   app.post('/api/especialistas/solicitacoes', noStore, limit, async (req,res) => {
-    const data = validateRequest(req.body);
+    const data = validateRequest(req.body,{dynamic:typeof validarEspecialidade==='function'});
     if (!data) return invalid(res);
     try {
       await ensureSchema();
+      if(!SPECIALTIES.has(data.especialidade)&&!await validarEspecialidade(data.especialidade,data.modalidade))return invalid(res);
       const vals = [data.id,data.especialidade,data.modalidade,data.nome,data.contato,data.preferencia,data.especialista_id];
       if(data.especialista_id!==null&&!await validarDestino(data))return res.status(409).json({ok:false,code:'ESPECIALISTA_INDISPONIVEL',error:'Este especialista não está disponível para novas solicitações.'});
       const result = await pool.query(`INSERT INTO solicitacoes_especialistas

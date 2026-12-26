@@ -2,6 +2,7 @@ import { previewSandboxModalidades, montarInterpretadorSandbox } from './v4-sand
 import { previewAssistenteAgenda, montarInterpretadorAgenda } from './v4-assistente-agenda.js';
 import { registrarSandboxAdminV4 } from './v4-admin-sandbox.js';
 import { registrarCatalogoV4, validarDestinoV4 } from './v4-catalogo.js';
+import { consultarVitrineEspecialistas, registrarVitrineEspecialistas } from './vitrine-especialistas.js';
 import { registrarAgendaRealV4, filtrarBloqueiosV4, preferenciasV4, avisarConfirmacaoMedicoV4 } from './v4-agenda-real.js';
 import { criarGatewayOfertaV4 } from './v4-gateway-ofertas.js';
 import { migrarAnexosV4, inserirAnexoV4, anexosV4Assinados, registrarAnexosV4 } from './v4-anexos-privados.js';
@@ -8620,7 +8621,16 @@ function removerOcupadosIso(isos, ocupados) {
   return removerOcupados(isos.map((i) => new Date(i)), ocupados, ESP_DURACAO_MIN).map((d) => d.toISOString());
 }
 
-registerSolicitacoesEspecialistas(app, {pool, checkAdmin,onNew:notificarNovaSolicitacaoV4,validarDestino:data=>validarDestinoV4(pool,data,{enabled:catalogoV4Habilitado,config:v4ConfigEspecialista})}).ensureSchema()
+const lookupVitrineEspecialistas = () => consultarVitrineEspecialistas(pool,{
+  config:v4ConfigEspecialista,canBook:catalogoV4Habilitado,emBreve:especialidadeEmBreve,
+  slotsFor:async(rows)=>{
+    const agora=new Date();
+    const ocupados=await mapaOcupadosEspecialistas(rows.map(r=>r.id),agora,new Date(agora.getTime()+AGENDA_HORIZONTE_DIAS*86400000));
+    return new Map(rows.map(r=>[Number(r.id),removerOcupadosIso(filtrarBloqueiosV4(normalizarDisponibilidadeEspecialista(r.disponibilidade,{recorrenteSemanal:false,agora}),r.v4_config),ocupados.get(Number(r.id)))]));
+  }
+});
+registrarVitrineEspecialistas(app,{lookup:lookupVitrineEspecialistas,limiter:rlGeral});
+registerSolicitacoesEspecialistas(app, {pool, checkAdmin,onNew:notificarNovaSolicitacaoV4,validarDestino:data=>validarDestinoV4(pool,data,{enabled:catalogoV4Habilitado,config:v4ConfigEspecialista}),validarEspecialidade:async (key,modalidade)=>(await lookupVitrineEspecialistas()).some(p=>p.key===key&&(!p.modalidades.length||p.modalidades.some(m=>m.id===modalidade)))}).ensureSchema()
   .catch(() => console.warn("[SOLICITACOES] Schema indisponível; nova tentativa na próxima solicitação."));
 
 // ── ESPECIALISTAS: listar por especialidade ───────────────────────────────────
@@ -15461,13 +15471,8 @@ app.get("/api/julie/pix/qr/:token", async(req,res)=>{
 // Production patient access still requires the existing app/web authentication flow.
 const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
 const juliePublicReception = createJuliePublicReception(pool, {whatsappEnabled:juliePixAllowed,lookupSpecialists: async (specialty) => {
-  const {rows} = await pool.query(`SELECT id,nome_exibicao,especialidade,crm,rqe,uf,valor_consulta,disponibilidade,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS v4_rqe_verificado_em
-    FROM especialistas WHERE ativo=true AND (visivel=true OR visivel IS NULL)
-    AND ($1='all' OR lower(especialidade)=$1) ORDER BY id LIMIT 50`, [specialty]);
-  const agora = new Date();
-  const visible = rows.filter(e=>!especialidadeEmBreve(e.especialidade));
-  const occupied = await mapaOcupadosEspecialistas(visible.map(e=>e.id), agora, new Date(agora.getTime()+AGENDA_HORIZONTE_DIAS*86400000));
-  return visible.map(({v4_rqe_verificado_em,...e})=>({...e, disponibilidade:removerOcupadosIso(normalizarDisponibilidadeEspecialista(e.disponibilidade,{recorrenteSemanal:especialistaRecorrenteSemanal({...e,v4_rqe_verificado_em}),agora}),occupied.get(Number(e.id)))}));
+  const catalogo=await lookupVitrineEspecialistas();
+  return specialty==='all'?catalogo:catalogo.filter(p=>p.key===specialty);
 }});
 
 // Consent-gated post-care outbox; outbound templates require a separate explicit activation flag.
