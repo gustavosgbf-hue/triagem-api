@@ -19,6 +19,7 @@ export function especialidadeOfertaV4(value){
   if(s==='psiquiatria')return 'psiquiatria';
   if(['endocrinologia','endocrinologia e metabologia'].includes(s))return 'endocrinologia';
   if(['ginecologia','ginecologia e obstetricia'].includes(s))return 'ginecologia';
+  if(['ortopedia','ortopedia e traumatologia'].includes(s))return 'ortopedia';
   return null;
 }
 const fail=(status,message)=>Object.assign(new Error(message),{status});
