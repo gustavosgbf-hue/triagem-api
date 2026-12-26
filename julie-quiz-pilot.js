@@ -50,8 +50,34 @@ export function createQuizPilot(){
    return payment(s.kind);
   }
   if(s.stage==='waiting'){
-   if(['assumir teste','julie_pilot_assume'].includes(t)){sessions.delete(phone);return button('🧪 Médico fictício assumiu. Simulação concluída. Nenhum pedido real foi criado.',[['julie_pilot_menu','Novo teste']]);}
+   if(['assumir teste','julie_pilot_assume'].includes(t)){
+    if(s.kind==='renovacao'){s.stage='renewal_delivery';return button('🧪 Médico fictício assumiu a renovação. Nenhum pedido real foi criado.',[['julie_pilot_deliver','Simular entrega'],['julie_pilot_cancel','Cancelar']]);}
+    sessions.delete(phone);return button('🧪 Médico fictício assumiu. Simulação concluída. Nenhum pedido real foi criado.',[['julie_pilot_menu','Novo teste']]);
+   }
    return button('🧪 Aguardando aceite fictício do médico.',[['julie_pilot_assume','Simular aceite'],['julie_pilot_cancel','Cancelar']]);
+  }
+  if(s.stage==='renewal_delivery'){
+   if(t!=='julie_pilot_deliver')return {reply:'🧪 Aguardando a entrega fictícia do documento. Nenhum lembrete foi agendado.'};
+   s.stage='renewal_reminder_consent';
+   return button('🧪 Documento fictício entregue. Quer escolher uma data para receber um lembrete de reavaliação? É opcional; não é garantia de nova receita.',[['julie_pilot_reminder_yes','Quero lembrar'],['julie_pilot_reminder_no','Agora não']]);
+  }
+  if(s.stage==='renewal_reminder_consent'){
+   if(t==='julie_pilot_reminder_no'){sessions.delete(phone);return {reply:'🧪 Tudo certo. Nenhum lembrete foi agendado.'};}
+   if(t==='julie_pilot_reminder_yes'){s.stage='renewal_reminder_date';return {reply:'🧪 Informe uma data futura (DD/MM/AAAA) escolhida por você. Nenhuma mensagem real será agendada.'};}
+   return {reply:'🧪 Escolha se deseja receber o lembrete. É opcional.'};
+  }
+  if(s.stage==='renewal_reminder_date'){
+   const match=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(text);
+   const now=new Date(),today=new Date(now.toISOString().slice(0,10)+'T00:00:00Z');
+   const day=match?new Date(match[3]+'-'+match[2]+'-'+match[1]+'T00:00:00Z'):null;
+   if(!day||!Number.isFinite(day.getTime())||day.toISOString().slice(0,10)!==match[3]+'-'+match[2]+'-'+match[1]||day<=today||day-today>366*86400000)return {reply:'🧪 Escolha uma data válida futura, dentro de um ano (DD/MM/AAAA).'};
+   s.stage='renewal_reminder_confirm';s.reminderDate=text;
+   return button('🧪 Lembrete de reavaliação em '+text+'. Confirme se deseja recebê-lo. Nenhum envio real.',[['julie_pilot_reminder_confirm','Confirmar lembrete'],['julie_pilot_reminder_no','Agora não']]);
+  }
+  if(s.stage==='renewal_reminder_confirm'){
+   if(t==='julie_pilot_reminder_no'){sessions.delete(phone);return {reply:'🧪 Nenhum lembrete foi agendado.'};}
+   if(t==='julie_pilot_reminder_confirm'){const date=s.reminderDate;sessions.delete(phone);return button('🧪 Lembrete simulado para '+date+'. Nenhuma mensagem real será enviada.',[['julie_pilot_menu','Novo teste']]);}
+   return {reply:'🧪 Confirme ou recuse o lembrete.'};
   }
   sessions.delete(phone);return null;
  };
