@@ -23,3 +23,24 @@ test('natural answers and cancel',()=>{
  assert.match(h(owner,'cartão teste',options).reply,/Nenhum dado de cartão/);
  assert.match(h(owner,'cancelar teste',options).reply,/encerrada/);
 });
+test('renewal reminder requires fictitious delivery, explicit consent and valid date',()=>{
+ const h=createQuizPilot();h(owner,'teste julie',options);h(owner,'renovacao',options);
+ h(owner,'Medicamento fictício, sem alterações informadas.',options);h(owner,'pix teste',options);
+ assert.match(h(owner,'julie_pilot_reminder_yes',options).reply,/Aguardando aceite/);
+ assert.match(h(owner,'julie_pilot_assume',options).reply,/Nenhum pedido real/);
+ assert.match(h(owner,'julie_pilot_reminder_yes',options).reply,/Aguardando a entrega/);
+ assert.match(h(owner,'julie_pilot_deliver',options).reply,/opcional/);
+ assert.match(h(owner,'julie_pilot_reminder_yes',options).reply,/data futura/);
+ assert.match(h(owner,'31/02/2027',options).reply,/data válida/);
+ const day=new Date(Date.now()+14*86400000).toISOString().slice(0,10).split('-').reverse().join('/');
+ assert.match(h(owner,day,options).reply,/Confirme/);
+ assert.match(h(owner,'julie_pilot_reminder_confirm',options).reply,/Nenhuma mensagem real/);
+ assert.equal(h(owner,'julie_pilot_reminder_confirm',options),null);
+});
+test('renewal reminder opt out ends synthetic flow',()=>{
+ const h=createQuizPilot();h(owner,'teste julie',options);h(owner,'renovacao',options);
+ h(owner,'Medicamento fictício, sem alterações informadas.',options);h(owner,'cartão teste',options);
+ h(owner,'julie_pilot_assume',options);h(owner,'julie_pilot_deliver',options);
+ assert.match(h(owner,'julie_pilot_reminder_no',options).reply,/Nenhum lembrete/);
+ assert.equal(h(owner,'julie_pilot_reminder_confirm',options),null);
+});
