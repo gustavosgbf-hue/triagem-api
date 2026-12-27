@@ -80,9 +80,11 @@ export function classificarAtendimentoGanhos(at) {
   if (tipo.startsWith("renovacao")) return { elegivel: false, motivo: "renovacao" };
 
   const status = normalizarTextoGanhos(at?.status_atendimento);
-  if (status.includes("sem resposta")) return { elegivel: false, motivo: "sem_resposta" };
+  // Decisão do dono (27/12/2026): o único botão de encerramento sem repasse é "Cancelado".
+  // "Sem resposta do paciente" é remunerado (o médico atendeu e o paciente abandonou).
   if (status.includes("cancelad")) return { elegivel: false, motivo: "cancelado" };
-  if (!/(^| )atendido( |$)/.test(status) || /\bnao atendido\b/.test(status)) {
+  const semResposta = status.includes("sem resposta");
+  if (!semResposta && (!/(^| )atendido( |$)/.test(status) || /\bnao atendido\b/.test(status))) {
     // Inclui "Encerrado pelo painel" e o default legado "Encerrado": não comprovam atendimento.
     return { elegivel: false, motivo: "status_nao_confirmado" };
   }

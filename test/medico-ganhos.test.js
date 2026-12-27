@@ -59,7 +59,9 @@ test('classificação de faixa por nome/e-mail', () => {
 test('somente atendimentos efetivamente atendidos, pagos e na regra contam', () => {
   const casos = [
     [ok('2026-11-16'), true, null],
-    [ok('x', { status_atendimento: '🔇 Sem resposta do paciente' }), false, 'sem_resposta'],
+    [ok('x', { status_atendimento: '🔇 Sem resposta do paciente' }), true, null],
+    [ok('x', { status_atendimento: '🔇 Sem resposta do paciente', valor_cobrado_centavos: 2990 }), false, 'valor_cobrado_sem_regra'],
+    [ok('x', { status_atendimento: '🔇 Sem resposta do paciente', pagamento_status: 'pendente' }), false, 'pagamento_nao_confirmado'],
     [ok('x', { status_atendimento: '❌ Cancelado' }), false, 'cancelado'],
     [ok('x', { status_atendimento: 'Encerrado pelo painel' }), false, 'status_nao_confirmado'],
     [ok('x', { status_atendimento: 'Encerrado' }), false, 'status_nao_confirmado'],
@@ -95,7 +97,7 @@ test('resumo agregado: totais, dia, quinzena e sem dados sensíveis', () => {
     ok('2026-11-15'), // antes da vigência: ignorado
     ok('2026-11-16'), ok('2026-11-16'), ok('2026-11-17'),
     ok('2026-12-01'),
-    ok('2026-11-17', { status_atendimento: '🔇 Sem resposta do paciente' }),
+    ok('2026-11-17', { status_atendimento: '❌ Cancelado' }),
   ];
   const r = montarResumoGanhos({
     medico: { nome: 'Kivia Ariana Teste', email: 'k@example.test' }, rows, hojeIso: '2026-11-17',
@@ -110,7 +112,7 @@ test('resumo agregado: totais, dia, quinzena e sem dados sensíveis', () => {
     [['2026-12-Q1', 1, '2026-12-16', 'previsao_provisoria'], ['2026-11-Q2', 3, '2026-12-01', 'previsao_provisoria']]);
   assert.equal(r.quinzenas.reduce((s, q) => s + q.valor_centavos, 0), r.total.valor_centavos);
   assert.equal(r.por_dia.reduce((s, d) => s + d.valor_centavos, 0), r.total.valor_centavos);
-  assert.deepEqual(r.nao_contabilizados, { total: 1, motivos: { sem_resposta: 1 } });
+  assert.deepEqual(r.nao_contabilizados, { total: 1, motivos: { cancelado: 1 } });
   assert.deepEqual(r.pagamento, { regra_definida: true, criterio: 'primeiro_dia_util_apos_fechamento', data_prevista: null, status: 'previsao_provisoria' });
   const json = JSON.stringify(r);
   assert.doesNotMatch(json, /%|percent|faixa|reduzida|padrao|medico_id|kivia|example\.test/i);
