@@ -118,7 +118,11 @@ export function montarEstimativa(rows, { adminEmail, premissas = PREMISSAS_PADRA
 // A chave do paciente (CPF) é usada só para agrupar e nunca sai daqui.
 export const JANELAS_DIAS = [30, 60, 90];
 
-export function montarCoorte(rows, { agora = new Date(), premissas = PREMISSAS_PADRAO } = {}) {
+// gastoPorDia: { 'AAAA-MM-DD': centavos } (dia de Fortaleza). Com ele, cada janela
+// ganha o custo por paciente novo das MESMAS datas de aquisição dos seus pacientes.
+const diaFortaleza = d => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(d);
+
+export function montarCoorte(rows, { agora = new Date(), premissas = PREMISSAS_PADRAO, gastoPorDia = null } = {}) {
   const porPaciente = new Map();
   for (const r of rows) {
     const k = String(r.paciente_chave || "");
@@ -131,8 +135,10 @@ export function montarCoorte(rows, { agora = new Date(), premissas = PREMISSAS_P
     const inicial = linhas.find(l => new Date(l.pagamento_confirmado_em).getTime() === primeiro.getTime());
     if (!inicial) continue; // primeira compra ainda sem margem apurada
     const canal = inicial.tem_click_google ? "google" : "outros";
-    const c = canais[canal] ||= { canal, pacientes: 0, primeira: { n: 0, pessimista: 0, otimista: 0 }, janelas: Object.fromEntries(JANELAS_DIAS.map(d => [d, { pacientes: 0, consultas: 0, pessimista: 0, otimista: 0 }])) };
+    const c = canais[canal] ||= { canal, pacientes: 0, primeira: { n: 0, pessimista: 0, otimista: 0 }, dias: new Set(), janelas: Object.fromEntries(JANELAS_DIAS.map(d => [d, { pacientes: 0, consultas: 0, pessimista: 0, otimista: 0, ultimoDia: null }])) };
     c.pacientes++;
+    const dia0 = diaFortaleza(primeiro);
+    c.dias.add(dia0);
     const e0 = estimarConsulta(inicial, premissas);
     if (e0) { c.primeira.n++; c.primeira.pessimista += e0.pessimista; c.primeira.otimista += e0.otimista; }
     for (const d of JANELAS_DIAS) {
@@ -140,6 +146,7 @@ export function montarCoorte(rows, { agora = new Date(), premissas = PREMISSAS_P
       if (fim > agora.getTime()) continue;
       const j = c.janelas[d];
       j.pacientes++;
+      if (!j.ultimoDia || dia0 > j.ultimoDia) j.ultimoDia = dia0;
       for (const l of linhas) {
         if (new Date(l.pagamento_confirmado_em).getTime() >= fim) continue;
         const e = estimarConsulta(l, premissas);
@@ -148,11 +155,21 @@ export function montarCoorte(rows, { agora = new Date(), premissas = PREMISSAS_P
       }
     }
   }
+  const somaGasto = (ate) => {
+    if (!gastoPorDia) return null;
+    let t = 0; for (const [dia, v] of Object.entries(gastoPorDia)) if (dia <= ate) t += Number(v) || 0;
+    return t;
+  };
+  const custoAte = (c, ate, n) => {
+    if (c.canal !== "google" || !gastoPorDia || !n || !ate) return null;
+    return Math.round(somaGasto(ate) / n);
+  };
   return Object.values(canais).map(c => ({
     canal: c.canal,
     pacientes_novos: c.pacientes,
     primeira_compra_pessimista_centavos: media(c.primeira.pessimista, c.primeira.n),
     primeira_compra_otimista_centavos: media(c.primeira.otimista, c.primeira.n),
+    custo_por_paciente_novo_mesmo_periodo_centavos: custoAte(c, [...c.dias].sort().pop(), c.pacientes),
     janelas: JANELAS_DIAS.map(d => {
       const j = c.janelas[d];
       return {
@@ -160,7 +177,9 @@ export function montarCoorte(rows, { agora = new Date(), premissas = PREMISSAS_P
         pacientes_maduros: j.pacientes,
         consultas_por_paciente: j.pacientes ? Math.round((j.consultas / j.pacientes) * 100) / 100 : null,
         margem_acumulada_pessimista_centavos: media(j.pessimista, j.pacientes),
-        margem_acumulada_otimista_centavos: media(j.otimista, j.pacientes)
+        margem_acumulada_otimista_centavos: media(j.otimista, j.pacientes),
+        aquisicao_ate: j.ultimoDia,
+        custo_por_paciente_novo_mesmo_periodo_centavos: custoAte(c, j.ultimoDia, j.pacientes)
       };
     })
   }));
@@ -229,8 +248,15 @@ export function registrarRotaMargemEstimada(app, { pool, checkAdmin, adminEmail,
             AND f.pagamento_confirmado_em < p.primeiro + INTERVAL '90 days'`,
         [GANHOS_INICIO_DATA, hojeFortaleza()]
       );
-      // A coorte não depende do período escolhido: usa todos os pacientes novos desde o início da apuração.
-      const coorte = montarCoorte(coorteQ.rows);
+      // A coorte não depende do período escolhido: usa todos os pacientes novos desde o início da apuração,
+      // e cada janela usa o gasto do Google das mesmas datas de aquisição.
+      const gastoDiaQ = await pool.query(
+        `SELECT to_char(dia, 'YYYY-MM-DD') AS dia, SUM(custo_centavos)::bigint AS c
+           FROM marketing_gasto_diario WHERE canal = 'google_ads' AND dia >= $1::date GROUP BY 1`,
+        [GANHOS_INICIO_DATA]
+      );
+      const gastoPorDia = Object.fromEntries(gastoDiaQ.rows.map(r => [r.dia, Number(r.c)]));
+      const coorte = montarCoorte(coorteQ.rows, { gastoPorDia });
       const gastoQ = await pool.query(
         `SELECT COALESCE(SUM(custo_centavos), 0)::bigint AS gasto, COUNT(DISTINCT dia)::int AS dias
            FROM marketing_gasto_diario

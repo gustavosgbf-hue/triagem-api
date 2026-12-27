@@ -83,3 +83,15 @@ test("custos só com gasto completo no período", () => {
   assert.equal(parcial.custo_por_compra_centavos, null);
   assert.equal(parcial.gasto_completo, false);
 });
+
+test("coorte usa o custo de aquisição da própria época", () => {
+  const d = s => new Date(s).toISOString();
+  const l = (k, p, pago) => ({ ...base, paciente_chave: k, primeiro_pagamento: d(p), pagamento_confirmado_em: d(pago), gateway: "pagbank", metodo: "pix", contribuicao_centavos: 2245, tem_click_google: true });
+  const rows = [l("a", "2026-11-17T15:00:00Z", "2026-11-17T15:00:00Z"), l("b", "2026-11-18T15:00:00Z", "2026-11-18T15:00:00Z"), l("c", "2026-12-20T15:00:00Z", "2026-12-20T15:00:00Z")];
+  const gastoPorDia = { "2026-11-17": 5000, "2026-11-18": 5000, "2026-12-20": 99999 };
+  const g = montarCoorte(rows, { agora: new Date("2026-12-27T12:00:00Z"), gastoPorDia }).find(c => c.canal === "google");
+  const j30 = g.janelas[0];
+  assert.equal(j30.pacientes_maduros, 2);
+  assert.equal(j30.aquisicao_ate, "2026-11-18");
+  assert.equal(j30.custo_por_paciente_novo_mesmo_periodo_centavos, 5000);
+});
