@@ -7,6 +7,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { timingSafeEqual } from "crypto";
 import { calcularMargemConsulta, lerTaxasMargem } from "./margem-consulta.js";
+import { googleAdsReportingMissing } from "./google-ads-reporting-auth.js";
 
 export const CANAIS_PAGOS = ["google_ads", "microsoft_ads", "meta_ads", "apple_search_ads"];
 export const ROTULO_CANAL = {
@@ -186,8 +187,8 @@ export function lerSeedGoogle(arquivo) {
 export function criarColetores({ consultarGoogleAds, env = process.env, fetchFn = globalThis.fetch }) {
   return {
     google_ads: {
-      configurado: () => !!(env.GOOGLE_ADS_DEVELOPER_TOKEN && env.GOOGLE_ADS_REFRESH_TOKEN && env.GOOGLE_ADS_CUSTOMER_ID),
-      faltando: () => ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"].filter(k => !env[k]),
+      configurado: () => googleAdsReportingMissing(env).length === 0,
+      faltando: () => googleAdsReportingMissing(env),
       async coletar(de, ate) {
         const rows = await consultarGoogleAds(
           `SELECT segments.date, customer.id, campaign.id, campaign.name, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value FROM campaign WHERE segments.date BETWEEN '${de}' AND '${ate}'`);
