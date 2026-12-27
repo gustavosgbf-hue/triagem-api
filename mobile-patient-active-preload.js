@@ -1,3 +1,4 @@
+import { garantirSchemaReabertura, sqlChatReaberto } from './reabertura.js';
 import express from 'express';
 import pg from 'pg';
 import jwt from 'jsonwebtoken';
@@ -70,6 +71,7 @@ function installActivePatientRoute(app) {
       }
 
       const isBeta = phone === BETA_TEST_PHONE;
+      await garantirSchemaReabertura(pool);
       const result = await pool.query(
         `SELECT
            ((f.id)::text)::int AS id,
@@ -79,7 +81,7 @@ function installActivePatientRoute(app) {
            NULLIF(f.email,'') AS email,
            NULLIF(f.data_nascimento,'') AS data_nascimento,
            NULLIF(f.tipo,'') AS tipo,
-           NULLIF(f.status,'') AS status,
+           CASE WHEN ${sqlChatReaberto('f')} THEN 'assumido' ELSE NULLIF(f.status,'') END AS status,
            NULLIF(f.pagamento_status,'') AS pagamento_status,
            NULLIF(f.pagamento_metodo,'') AS pagamento_metodo,
            NULLIF((f.pagamento_confirmado_em)::text,'')::timestamptz AS pagamento_confirmado_em,
@@ -100,8 +102,8 @@ function installActivePatientRoute(app) {
             COALESCE(LOWER(f.pagamento_status),'') IN ('confirmado','isento_admin')
             OR NULLIF((f.criado_em)::text,'')::timestamptz >= NOW() - INTERVAL '12 hours'
           )
-          AND COALESCE(LOWER(f.status),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')
-          AND NULLIF((f.encerrado_em)::text,'') IS NULL
+          AND ((COALESCE(LOWER(f.status),'') NOT IN ('encerrado','finalizado','finalizada','concluido','concluído','cancelado','expirado','arquivado')
+          AND NULLIF((f.encerrado_em)::text,'') IS NULL) OR ${sqlChatReaberto('f')})
           AND NULLIF(NULL::text,'') IS NULL
           AND ($3::boolean = false OR COALESCE(f.pagamento_metodo,'') = 'beta_test')
           AND (((f.conta_paciente_id)::text) = $4::text OR (((f.conta_paciente_id)::text) IS NULL AND ((
