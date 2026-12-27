@@ -1,8 +1,9 @@
 // Patient-requested follow-up. The original paid/closed row is never reopened
 // in the database: accounting, post-care and ads continue to see one closure.
 const HOUR = 3600000;
-export const JANELA_SOLICITACAO_HORAS = 48;
-export const JANELA_DECISAO_HORAS = 48;
+export const JANELA_SOLICITACAO_MINUTOS = 30;
+export const JANELA_DECISAO_HORAS = 24;
+export const MOTIVO_REABERTURA = "falha_comunicacao";
 export const reaberturaHabilitada = env => /^(1|true|yes|sim|on)$/i.test(String((env||process.env).REABERTURA_PACIENTE_ENABLED||''));
 const schemas = new Map();
 export function garantirSchemaReabertura(pool) {
@@ -11,19 +12,26 @@ export function garantirSchemaReabertura(pool) {
   if (!schemas.has(schemaKey)) schemas.set(schemaKey, pool.query(`CREATE TABLE IF NOT EXISTS atendimento_reaberturas (
     atendimento_id BIGINT PRIMARY KEY,
     medico_id BIGINT NOT NULL,
+    motivo TEXT NOT NULL CHECK (motivo='falha_comunicacao'),
     estado TEXT NOT NULL CHECK (estado IN ('pendente','aceita','recusada')),
     solicitada_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     prazo_em TIMESTAMPTZ NOT NULL,
     decidida_em TIMESTAMPTZ,
     fechada_em TIMESTAMPTZ,
     medico_email_estado TEXT,
+    admin_solicitacao_email_estado TEXT,
+    admin_decisao_email_estado TEXT,
     paciente_email_estado TEXT,
     paciente_push_estado TEXT,
     paciente_web_push_estado TEXT,
     CHECK ((estado='pendente' AND decidida_em IS NULL AND fechada_em IS NULL) OR
       (estado<>'pendente' AND decidida_em IS NOT NULL)),
     CHECK (fechada_em IS NULL OR estado='aceita')
-  ); CREATE INDEX IF NOT EXISTS idx_reaberturas_medico ON atendimento_reaberturas(medico_id,solicitada_em) WHERE estado='pendente';`)
+  );
+  ALTER TABLE atendimento_reaberturas ADD COLUMN IF NOT EXISTS motivo TEXT NOT NULL DEFAULT 'falha_comunicacao' CHECK (motivo='falha_comunicacao');
+  ALTER TABLE atendimento_reaberturas ADD COLUMN IF NOT EXISTS admin_solicitacao_email_estado TEXT;
+  ALTER TABLE atendimento_reaberturas ADD COLUMN IF NOT EXISTS admin_decisao_email_estado TEXT;
+  CREATE INDEX IF NOT EXISTS idx_reaberturas_medico ON atendimento_reaberturas(medico_id,solicitada_em) WHERE estado='pendente';`)
     .catch(e=>{schemas.delete(schemaKey);throw e;}));
   return schemas.get(schemaKey);
 }
@@ -38,7 +46,7 @@ export function consultaElegivel(at) {
 }
 export function estadoReabertura(at, r, now = new Date()) {
   const eligible = consultaElegivel(at) && at.medico_ativo === true;
-  const limite = date(at?.encerrado_em) + JANELA_SOLICITACAO_HORAS * HOUR;
+  const limite = date(at?.encerrado_em) + JANELA_SOLICITACAO_MINUTOS * 60000;
   const valid = eligible && Number.isFinite(limite);
   if (!r) {
     const pode = valid && date(at.encerrado_em)<=date(now) && date(now)<limite;
@@ -83,7 +91,7 @@ async function transacao(pool,fn) {
 }
 function erro(status,error){return {http:status,error};}
 function resposta(at,r,enabled=true){const state=estadoReabertura(at,r,at.agora);if(!enabled&&state.status==='disponivel'){state.status='indisponivel';state.pode_solicitar=false;}return {http:200,body:{ok:true,reabertura:state,atendimento:{id:Number(at.id),status:state.chat_aberto?'assumido':at.status,medico_id:at.medico_id,encerrado_em:at.encerrado_em}}};}
-export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedico,notificarMedico,notificarPaciente,enabled=()=>reaberturaHabilitada(),log=console}) {
+export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedico,notificarMedico,notificarPaciente,notificarAdmin,adminEmail,enabled=()=>reaberturaHabilitada(),log=console}) {
   async function pacienteAutorizado(req,id,queryClient){
     if(decodificarMedico(req)) return false;
     const a=await acesso.avaliar(req,id,{legado:false,...(queryClient?{queryClient}:{})});return a.ok && ['paciente','chave'].includes(a.papel);
@@ -100,17 +108,21 @@ export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedic
   async function solicitar(req,res){
     const id=Number(req.params.id);if(!validId(id))return entregar(res,erro(400,'Atendimento inválido.'));
     if(!await pacienteAutorizado(req,id))return entregar(res,erro(401,'Confirme seu acesso ao atendimento.'));
+    if(req.body?.motivo!==MOTIVO_REABERTURA||Object.keys(req.body||{}).length!==1)return entregar(res,erro(400,'Confirme que houve falha de comunicação no atendimento original.'));
     const resultado=await transacao(pool,async q=>{
       const at=await lerAt(q,id,true);if(!at)return erro(404,'Atendimento não encontrado.');
       if(!await pacienteAutorizado(req,id,q))return erro(401,'Confirme seu acesso ao atendimento.');
       const existente=await lerPedido(q,id);
       if(existente)return resposta(at,existente);
       if(!enabled()||!estadoReabertura(at,null,at.agora).pode_solicitar)return erro(409,'Este atendimento não permite solicitar reabertura.');
-      const {rows}=await q.query(`INSERT INTO atendimento_reaberturas(atendimento_id,medico_id,estado,prazo_em,medico_email_estado)
-         VALUES ($1,$2,'pendente',NOW()+($3::int*INTERVAL '1 hour'),'pendente') RETURNING *`,[id,at.medico_id,JANELA_DECISAO_HORAS]);
+      const {rows}=await q.query(`INSERT INTO atendimento_reaberturas(atendimento_id,medico_id,motivo,estado,prazo_em,medico_email_estado,admin_solicitacao_email_estado)
+         VALUES ($1,$2,'falha_comunicacao','pendente',NOW()+($3::int*INTERVAL '1 hour'),'pendente','pendente') RETURNING *`,[id,at.medico_id,JANELA_DECISAO_HORAS]);
       return {...resposta(at,rows[0]),notificar:{at,pedido:rows[0]}};
     });
-    if(resultado.notificar) Promise.resolve(notificarMedico(resultado.notificar)).catch(e=>log.warn('[REABERTURA] aviso do médico falhou', e?.code||e?.name));
+    if(resultado.notificar){
+      Promise.resolve(notificarMedico(resultado.notificar)).catch(e=>log.warn('[REABERTURA] aviso do médico falhou', e?.code||e?.name));
+      Promise.resolve(notificarAdmin?.({...resultado.notificar,evento:'solicitacao'})).catch(e=>log.warn('[REABERTURA] aviso admin falhou',e?.code||e?.name));
+    }
     return entregar(res,resultado);
   }
   async function decidir(req,res){
@@ -127,12 +139,28 @@ export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedic
       }
       if(estado.status!=='pendente')return erro(409,'A solicitação não está mais disponível.');
       const {rows}=await q.query(`UPDATE atendimento_reaberturas SET estado=$2,decidida_em=NOW(),
-         paciente_email_estado='pendente',paciente_push_estado='pendente',paciente_web_push_estado='pendente'
+         paciente_email_estado='pendente',paciente_push_estado='pendente',paciente_web_push_estado='pendente',admin_decisao_email_estado='pendente'
          WHERE atendimento_id=$1 AND estado='pendente' RETURNING *`,[id,decisao==='aceitar'?'aceita':'recusada']);
       return {...resposta(at,rows[0]),notificar:{at,pedido:rows[0]}};
     });
-    if(resultado.notificar) Promise.resolve(notificarPaciente(resultado.notificar)).catch(e=>log.warn('[REABERTURA] aviso do paciente falhou',e?.code||e?.name));
+    if(resultado.notificar){
+      Promise.resolve(notificarPaciente(resultado.notificar)).catch(e=>log.warn('[REABERTURA] aviso do paciente falhou',e?.code||e?.name));
+      Promise.resolve(notificarAdmin?.({...resultado.notificar,evento:'decisao'})).catch(e=>log.warn('[REABERTURA] aviso admin falhou',e?.code||e?.name));
+    }
     return entregar(res,resultado);
+  }
+  async function getAdmin(req,res){
+    const admin=String(adminEmail||'').trim().toLowerCase();
+    if(!admin||String(req.medico?.email||'').trim().toLowerCase()!==admin)return entregar(res,erro(403,'Acesso restrito.'));
+    await garantirSchemaReabertura(pool);
+    const {rows}=await pool.query(`SELECT r.atendimento_id,r.medico_id,m.nome AS medico_nome,
+      CASE WHEN f.id IS NULL OR f.medico_id IS DISTINCT FROM r.medico_id OR COALESCE(m.ativo,FALSE)=FALSE
+        OR (r.estado='pendente' AND r.prazo_em<=NOW()) THEN 'expirada' ELSE r.estado END AS status,
+      r.estado AS estado_registrado,r.solicitada_em,r.prazo_em,r.decidida_em,r.fechada_em,
+      r.medico_email_estado,r.admin_solicitacao_email_estado,r.admin_decisao_email_estado
+      FROM atendimento_reaberturas r LEFT JOIN fila_atendimentos f ON f.id=r.atendimento_id
+      LEFT JOIN medicos m ON m.id=r.medico_id ORDER BY r.solicitada_em DESC LIMIT 100`);
+    return entregar(res,{http:200,body:{ok:true,solicitacoes:rows}});
   }
   function safe(fn){return async(req,res)=>{try{return await fn(req,res);}catch(e){log.warn('[REABERTURA] erro',e?.code||e?.name);return entregar(res,erro(503,'Não foi possível concluir. Tente novamente.'));}};}
   function install(app,rateLimit){
@@ -141,6 +169,7 @@ export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedic
     },safe(get));
     app.post('/api/atendimento/:id/reabertura',rateLimit,safe(solicitar));
     app.post('/api/atendimento/:id/reabertura/decidir',rateLimit,checkMedico,safe(decidir));
+    app.get('/api/admin/reaberturas',rateLimit,checkMedico,safe(getAdmin));
     app.get('/api/medico/reaberturas',rateLimit,checkMedico,safe(async(req,res)=>{
       await garantirSchemaReabertura(pool);
       const {rows}=await pool.query(`SELECT r.atendimento_id,r.solicitada_em,r.prazo_em
@@ -152,7 +181,7 @@ export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedic
       return entregar(res,{http:200,body:{ok:true,solicitacoes:rows}});
     }));
   }
-  return {install,get,solicitar,decidir};
+  return {install,get,solicitar,decidir,getAdmin};
 }
 // A second close is an update to the follow-up only. Never re-run original closure
 // accounting, Sheets, review prompts, Julie workflow or any payment integration.

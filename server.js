@@ -3245,9 +3245,9 @@ async function checkMedico(req, res, next) {
 }
 
 const autenticarMedico = checkMedico;
-const reaberturaNotificacoes = criarNotificacoesReabertura({pool,acesso:acessoAtendimento,webPush:webPushReabertura});
+const reaberturaNotificacoes = criarNotificacoesReabertura({pool,acesso:acessoAtendimento,webPush:webPushReabertura,adminEmail:ADMIN_MEDICO_EMAIL});
 criarServicoReabertura({pool,acesso:acessoAtendimento,checkMedico,decodificarMedico:decodificarMedicoRequest,
-  notificarMedico:reaberturaNotificacoes.notificarMedico,notificarPaciente:reaberturaNotificacoes.notificarPaciente}).install(app,rlGeral);
+  notificarMedico:reaberturaNotificacoes.notificarMedico,notificarPaciente:reaberturaNotificacoes.notificarPaciente,notificarAdmin:reaberturaNotificacoes.notificarAdmin,adminEmail:ADMIN_MEDICO_EMAIL}).install(app,rlGeral);
 garantirSchemaReabertura(pool).catch(e=>console.warn('[REABERTURA] schema',e?.code||e?.name));
 setInterval(()=>reaberturaNotificacoes.processar().catch(e=>console.warn('[REABERTURA] notificações',e?.code||e?.name)),60000).unref?.();
 

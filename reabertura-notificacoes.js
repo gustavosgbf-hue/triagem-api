@@ -3,8 +3,8 @@ const SITE='https://consultaja24h.com.br';
 const PANEL='https://painel.consultaja24h.com.br';
 const validEmail=v=>typeof v==='string' && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v.trim());
 const normalize=v=>String(v||'').replace(/\D/g,'');
-export function criarNotificacoesReabertura({pool,acesso,fetchImpl=fetch,webPush,env=process.env}){
- const cols=new Set(['medico_email_estado','paciente_email_estado','paciente_push_estado','paciente_web_push_estado']);
+export function criarNotificacoesReabertura({pool,acesso,fetchImpl=fetch,webPush,adminEmail,env=process.env}){
+ const cols=new Set(['medico_email_estado','admin_solicitacao_email_estado','admin_decisao_email_estado','paciente_email_estado','paciente_push_estado','paciente_web_push_estado']);
  async function claim(id,col){if(!cols.has(col))throw new Error('canal inválido'); const r=await pool.query(`UPDATE atendimento_reaberturas SET ${col}='enviando' WHERE atendimento_id=$1 AND ${col}='pendente' RETURNING atendimento_id`,[id]);return r.rowCount>0;}
  async function finish(id,col,status){if(!cols.has(col))throw new Error('canal inválido');await pool.query(`UPDATE atendimento_reaberturas SET ${col}=$2 WHERE atendimento_id=$1 AND ${col}='enviando'`,[id,status]);}
  async function canal(id,col,fn){if(!await claim(id,col))return;let state='falhou';try{state=await fn();}catch{}finally{await finish(id,col,state);}}
@@ -26,6 +26,20 @@ export function criarNotificacoesReabertura({pool,acesso,fetchImpl=fetch,webPush
    await canal(id,'medico_email_estado',async()=>{
      const at=await vinculo(id);if(!at||at.estado!=='pendente'||new Date(at.prazo_em)<=new Date())return 'sem_destino';
      return resend(at.medico_email,'Nova solicitação de acompanhamento','Você recebeu uma solicitação de reabertura de um atendimento sob sua responsabilidade. Entre no painel para revisar e decidir.\n'+PANEL+'/?src=reabertura&atendimento='+id,'cj24-reabertura-medico-'+id);
+   });
+ }
+ async function notificarAdmin({pedido,evento}){
+   const id=Number(pedido.atendimento_id);
+   if(!['solicitacao','decisao'].includes(evento))return;
+   const col=evento==='solicitacao'?'admin_solicitacao_email_estado':'admin_decisao_email_estado';
+   await canal(id,col,async()=>{
+     if(!validEmail(adminEmail))return 'sem_destino';
+     const {rows}=await pool.query(`SELECT r.estado,m.email AS medico_email FROM atendimento_reaberturas r LEFT JOIN medicos m ON m.id=r.medico_id WHERE r.atendimento_id=$1`,[id]);
+     if(!rows.length)return 'sem_destino';
+     if(evento==='solicitacao'&&String(rows[0].medico_email||'').trim().toLowerCase()===String(adminEmail).trim().toLowerCase())return 'mesmo_destino';
+     if(evento==='decisao'&&!['aceita','recusada'].includes(rows[0].estado))return 'sem_destino';
+     const body=evento==='solicitacao'?'Uma solicitação de reabertura foi registrada. Consulte a seção administrativa do painel.':'Uma solicitação de reabertura recebeu decisão do profissional. Consulte a seção administrativa do painel.';
+     return resend(adminEmail,'Atualização administrativa de atendimento',body+'\n'+PANEL+'/?src=reabertura','cj24-reabertura-admin-'+evento+'-'+id);
    });
  }
  async function notificarPaciente({pedido}){
@@ -68,6 +82,6 @@ export function criarNotificacoesReabertura({pool,acesso,fetchImpl=fetch,webPush
    ]);
  }
  let busy=false;
- async function processar(){if(busy)return;busy=true;try{await garantirSchemaReabertura(pool);const {rows}=await pool.query(`SELECT atendimento_id,medico_email_estado,paciente_email_estado,paciente_push_estado,paciente_web_push_estado FROM atendimento_reaberturas WHERE medico_email_estado='pendente' OR paciente_email_estado='pendente' OR paciente_push_estado='pendente' OR paciente_web_push_estado='pendente' ORDER BY solicitada_em LIMIT 30`);for(const pedido of rows){if(pedido.medico_email_estado==='pendente')await notificarMedico({pedido});if([pedido.paciente_email_estado,pedido.paciente_push_estado,pedido.paciente_web_push_estado].includes('pendente'))await notificarPaciente({pedido});}}finally{busy=false;}}
- return {notificarMedico,notificarPaciente,processar};
+ async function processar(){if(busy)return;busy=true;try{await garantirSchemaReabertura(pool);const {rows}=await pool.query(`SELECT atendimento_id,medico_email_estado,admin_solicitacao_email_estado,admin_decisao_email_estado,paciente_email_estado,paciente_push_estado,paciente_web_push_estado FROM atendimento_reaberturas WHERE admin_solicitacao_email_estado='pendente' OR admin_decisao_email_estado='pendente' OR medico_email_estado='pendente' OR paciente_email_estado='pendente' OR paciente_push_estado='pendente' OR paciente_web_push_estado='pendente' ORDER BY solicitada_em LIMIT 30`);for(const pedido of rows){if(pedido.medico_email_estado==='pendente')await notificarMedico({pedido});if(pedido.admin_solicitacao_email_estado==='pendente')await notificarAdmin({pedido,evento:'solicitacao'});if(pedido.admin_decisao_email_estado==='pendente')await notificarAdmin({pedido,evento:'decisao'});if([pedido.paciente_email_estado,pedido.paciente_push_estado,pedido.paciente_web_push_estado].includes('pendente'))await notificarPaciente({pedido});}}finally{busy=false;}}
+ return {notificarMedico,notificarPaciente,notificarAdmin,processar};
 }
