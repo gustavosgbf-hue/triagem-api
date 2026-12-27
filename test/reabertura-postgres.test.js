@@ -1,6 +1,6 @@
 // Opt-in isolated local PostgreSQL test. Never reads DATABASE_URL or production.
 import test from 'node:test';import assert from 'node:assert/strict';
-import pg from 'pg';import jwt from 'jsonwebtoken';
+import pg from 'pg';import jwt from 'jsonwebtoken';import express from 'express';
 import {criarAcessoAtendimento,hashChave} from '../acesso-atendimento.js';
 import {criarServicoReabertura,chatReaberto,encerrarChatReaberto,reabrirManualSemPedido,garantirSchemaReabertura} from '../reabertura.js';
 import {criarNotificacoesReabertura} from '../reabertura-notificacoes.js';
@@ -54,5 +54,27 @@ test('PostgreSQL: ownership, concurrency, verified recipients, projections, seco
  assert.equal(sends.filter(v=>v.url.includes('resend')).length,7);assert.equal((await pool.query('SELECT paciente_email_estado FROM atendimento_reaberturas WHERE atendimento_id=2')).rows[0].paciente_email_estado,'sem_destino');const adminMsgs=sends.filter(v=>v.url.includes('resend')&&v.data.to?.includes('admin@example.test'));assert.equal(adminMsgs.length,4);assert.ok(adminMsgs.every(v=>!v.data.text.includes('patient@example.test')&&!v.data.text.includes('12345678901')&&!v.data.text.includes('#k=')));await adapter.processar();assert.equal(sends.filter(v=>v.url.includes('resend')).length,7);
  // If admin is the assigned physician, avoid a second copy of the request.
  const own={...req,params:{id:3}};await call(service.solicitar,own);await Promise.all(notices);assert.equal(sends.filter(v=>v.url.includes('resend')).length,8);assert.equal((await pool.query('SELECT admin_solicitacao_email_estado FROM atendimento_reaberturas WHERE atendimento_id=3')).rows[0].admin_solicitacao_email_estado,'mesmo_destino');assert.equal((await call(service.decidir,{...own,medico:{id:9,email:'admin@example.test'},body:{decisao:'recusar'}})).body.reabertura.status,'recusada');await Promise.all(notices);
+ // Actual Express route chain and HTTP JSON contracts on loopback only.
+ await pool.query(`INSERT INTO fila_atendimentos(id,status,tipo,categoria_atendimento,pagamento_status,medico_id,encerrado_em,criado_em,conta_paciente_id,tel,cpf,email) VALUES(6,'encerrado','chat','clinico','confirmado',7,NOW()-INTERVAL '10min',NOW()-INTERVAL '2h',11,'11900000000','12345678901','patient@example.test')`);
+ const decodeDoctor=req=>{try{const d=jwt.verify(String(req.headers.authorization||'').replace(/^Bearer /,''),'test-secret');return d.tipo==='medico'?d:null;}catch{return null;}};
+ const app=express();app.use(express.json());
+ const httpService=criarServicoReabertura({pool,acesso:access,enabled:()=>true,adminEmail:'admin@example.test',decodificarMedico:decodeDoctor,checkMedico(req,res,next){const d=decodeDoctor(req);if(!d)return res.status(401).json({ok:false});req.medico=d;next();},notificarMedico:args=>{const p=adapter.notificarMedico(args);notices.push(p);return p;},notificarPaciente:args=>{const p=adapter.notificarPaciente(args);notices.push(p);return p;},notificarAdmin:args=>{const p=adapter.notificarAdmin(args);notices.push(p);return p;}});
+ httpService.install(app,(_req,_res,next)=>next());
+ const listener=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+ try{const base='http://127.0.0.1:'+listener.address().port;
+ const doctorAuth=(id,email)=>({authorization:'Bearer '+jwt.sign({id,email,tipo:'medico'},'test-secret')});
+ async function http(path,headers={},body){const r=await fetch(base+path,{headers:{...headers,...(body!==undefined?{'Content-Type':'application/json'}:{})},...(body!==undefined?{method:'POST',body:JSON.stringify(body)}:{})});return {status:r.status,body:await r.json()};}
+ assert.equal((await http('/api/atendimento/6/reabertura')).status,401);
+ assert.equal((await http('/api/atendimento/6/reabertura',token(11))).body.reabertura.status,'disponivel');
+ assert.equal((await http('/api/atendimento/6/reabertura',token(11),{})).status,400);
+ assert.equal((await http('/api/atendimento/6/reabertura',token(11),{motivo:'falha_comunicacao'})).body.reabertura.status,'pendente');
+ assert.ok((await http('/api/medico/reaberturas',doctorAuth(7,'doctor7@example.test'))).body.solicitacoes.some(r=>Number(r.atendimento_id)===6));
+ assert.equal((await http('/api/admin/reaberturas',doctorAuth(7,'doctor7@example.test'))).status,403);
+ assert.ok((await http('/api/admin/reaberturas',doctorAuth(9,'admin@example.test'))).body.solicitacoes.some(r=>Number(r.atendimento_id)===6));
+ assert.equal((await http('/api/atendimento/6/reabertura/decidir',doctorAuth(9,'admin@example.test'),{decisao:'aceitar'})).status,404);
+ assert.equal((await http('/api/atendimento/6/reabertura/decidir',doctorAuth(7,'doctor7@example.test'),{decisao:'aceitar'})).body.reabertura.chat_aberto,true);
+ await encerrarChatReaberto(pool,6,7);assert.equal((await http('/api/atendimento/6/reabertura',token(11))).body.reabertura.chat_aberto,false);
+ await Promise.all(notices);
+ }finally{await new Promise(resolve=>listener.close(resolve));}
  }finally{await pool.end();}
 });
