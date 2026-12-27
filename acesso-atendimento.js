@@ -84,8 +84,8 @@ export function criarAcessoAtendimento({ pool, segredo = process.env.JWT_SECRET,
     return rowCount ? chave : null;
   }
 
-  async function pacienteDono(pacienteId, atendimentoId) {
-    const { rows } = await pool.query(
+  async function pacienteDono(pacienteId, atendimentoId, queryClient = pool) {
+    const { rows } = await queryClient.query(
       `SELECT f.id
          FROM fila_atendimentos f
          JOIN pacientes p ON p.id=$2
@@ -105,8 +105,8 @@ export function criarAcessoAtendimento({ pool, segredo = process.env.JWT_SECRET,
     return rows.length > 0;
   }
 
-  async function medicoAtivo(decoded) {
-    const { rows } = await pool.query(
+  async function medicoAtivo(decoded, queryClient = pool) {
+    const { rows } = await queryClient.query(
       "SELECT LOWER(TRIM(COALESCE(email,''))) AS email, ativo FROM medicos WHERE id=$1 LIMIT 1",
       [Number(decoded.id)]
     );
@@ -114,11 +114,11 @@ export function criarAcessoAtendimento({ pool, segredo = process.env.JWT_SECRET,
   }
 
   // Retorna { ok, papel, chaveNova?, motivo? }.
-  async function avaliar(req, atendimentoId, { legado = true } = {}) {
+  async function avaliar(req, atendimentoId, { legado = true, queryClient = pool } = {}) {
     await garantirSchema();
     const id = Number(atendimentoId);
     if (!Number.isInteger(id) || id <= 0) return { ok: false, motivo: "id_invalido" };
-    const { rows } = await pool.query(
+    const { rows } = await queryClient.query(
       "SELECT id, status, medico_id, acesso_hashes, criado_em FROM fila_atendimentos WHERE id=$1",
       [id]
     );
@@ -135,13 +135,13 @@ export function criarAcessoAtendimento({ pool, segredo = process.env.JWT_SECRET,
       let decoded = null;
       try { decoded = jwt.verify(bearer, segredo); } catch { decoded = null; }
       const tipo = classificarToken(decoded);
-      if (tipo === "medico" && (await medicoAtivo(decoded))) {
+      if (tipo === "medico" && (await medicoAtivo(decoded, queryClient))) {
         const admin = String(decoded.email || "").trim().toLowerCase() === ADMIN_EMAIL;
         const vinculado = at.medico_id != null && String(at.medico_id) === String(decoded.id);
         const adminSemMedico = String(at.medico_id) === "0" && admin;
         if (admin || vinculado || adminSemMedico || at.status === "aguardando") return { ok: true, papel: "medico" };
       }
-      if (tipo === "paciente" && (await pacienteDono(decoded.id, id))) return { ok: true, papel: "paciente" };
+      if (tipo === "paciente" && (await pacienteDono(decoded.id, id, queryClient))) return { ok: true, papel: "paciente" };
     }
 
     if (legado && agora() < FIM_LEGADO) {
