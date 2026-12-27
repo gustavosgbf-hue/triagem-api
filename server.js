@@ -34,6 +34,7 @@ import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
 import cors from "cors";
 import { google } from "googleapis";
+import { createGoogleAdsReportingTokenProvider } from "./google-ads-reporting-auth.js";
 import pg from "pg";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
@@ -1132,10 +1133,12 @@ async function obterGoogleAdsAccessToken() {
   return googleAdsTokenCache.token;
 }
 
+const obterGoogleAdsReportingAccessToken = createGoogleAdsReportingTokenProvider({ fallback: obterGoogleAdsAccessToken });
+
 // Consulta GAQL genérica (somente leitura) usada pelo financeiro.
 async function consultarGoogleAdsGaql(query) {
   const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
@@ -1150,7 +1153,7 @@ async function consultarGoogleAdsGaql(query) {
 
 async function listarCampanhasGoogleAdsAdmin() {
   const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json"
@@ -1179,7 +1182,7 @@ async function listarCampanhasGoogleAdsAdmin() {
 
 async function metricasDiariasGoogleAdsAdmin() {
   const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
@@ -1207,7 +1210,7 @@ async function metricasDiariasGoogleAdsAdmin() {
 
 async function listarAdsGoogleAdsAdmin() {
   const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
