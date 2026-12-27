@@ -1,7 +1,7 @@
 // Patient-requested follow-up. The original paid/closed row is never reopened
 // in the database: accounting, post-care and ads continue to see one closure.
 const HOUR = 3600000;
-export const JANELA_SOLICITACAO_MINUTOS = 30;
+export const JANELA_SOLICITACAO_MINUTOS = 120;
 export const JANELA_DECISAO_HORAS = 24;
 export const MOTIVO_REABERTURA = "falha_comunicacao";
 export const reaberturaHabilitada = env => /^(1|true|yes|sim|on)$/i.test(String((env||process.env).REABERTURA_PACIENTE_ENABLED||''));

@@ -17,6 +17,7 @@ test('PostgreSQL: ownership, concurrency, verified recipients, projections, seco
  INSERT INTO medicos VALUES(7,TRUE,'doctor7@example.test','Médico Teste 7'),(8,TRUE,'doctor8@example.test','Médico Teste 8'),(9,TRUE,'admin@example.test','Admin teste');
  INSERT INTO pacientes VALUES(11,'patient@example.test','12345678901','11900000000'),(22,'wrong@example.test','12345678902','11900000001');
  INSERT INTO fila_atendimentos(id,status,tipo,categoria_atendimento,pagamento_status,medico_id,encerrado_em,criado_em,conta_paciente_id,tel,cpf,email) VALUES(1,'encerrado','chat','clinico','confirmado',7,NOW()-INTERVAL '10min',NOW()-INTERVAL '2h',11,'11900000000','12345678901','someother@example.test'),(2,'encerrado','chat','clinico','confirmado',7,NOW()-INTERVAL '10min',NOW()-INTERVAL '2h',NULL,'11900000000','12345678901','unverified@example.test'),(3,'encerrado','chat','clinico','confirmado',9,NOW()-INTERVAL '10min',NOW()-INTERVAL '2h',11,'11900000000','12345678901','patient@example.test');
+ INSERT INTO fila_atendimentos(id,status,tipo,categoria_atendimento,pagamento_status,medico_id,encerrado_em,criado_em,conta_paciente_id,tel,cpf,email) VALUES(4,'encerrado','chat','clinico','confirmado',7,NOW()-INTERVAL '119min',NOW()-INTERVAL '3h',11,'11900000000','12345678901','patient@example.test'),(5,'encerrado','chat','clinico','confirmado',7,NOW()-INTERVAL '120min',NOW()-INTERVAL '3h',11,'11900000000','12345678901','patient@example.test');
  INSERT INTO paciente_otp_desafios VALUES('email',NOW(),'patient@example.test','12345678901','11900000000');
  INSERT INTO paciente_push_tokens VALUES(1,'ExpoPushToken[test1]',11,TRUE,NOW()),(2,'ExpoPushToken[test2]',22,TRUE,NOW());
  INSERT INTO web_push_chat_subscriptions VALUES(1,'https://example.test/push1','key','auth','paciente',1,TRUE,NOW()),(2,'https://example.test/push2','key','auth','paciente',2,TRUE,NOW());`);
@@ -30,7 +31,7 @@ test('PostgreSQL: ownership, concurrency, verified recipients, projections, seco
  async function call(fn,req){const r=result();await fn(req,r);return r;}
  const req={params:{id:1},headers:token(11),body:{motivo:'falha_comunicacao'}};const original=(await pool.query('SELECT encerrado_em FROM fila_atendimentos WHERE id=1')).rows[0].encerrado_em;
  assert.equal((await call(service.get,{...req,headers:token(22)})).statusCode,401);
- assert.equal((await call(service.get,req)).body.reabertura.status,'disponivel');
+ assert.equal((await call(service.get,req)).body.reabertura.status,'disponivel');assert.equal((await call(service.get,{...req,params:{id:4}})).body.reabertura.status,'disponivel');assert.equal((await call(service.get,{...req,params:{id:5}})).body.reabertura.status,'indisponivel');assert.equal((await call(service.solicitar,{...req,params:{id:5}})).statusCode,409);
  const outcomes=await Promise.all(Array.from({length:12},()=>call(service.solicitar,req)));
  assert.ok(outcomes.every(x=>x.body.reabertura.status==='pendente'));const estado=outcomes[0].body.reabertura;assert.equal(new Date(estado.prazo_em)-new Date(estado.solicitada_em),24*60*60*1000);await Promise.all(notices);
  const secondPool=new pg.Pool({host:socket,port:55489,user:'reabertura_test',database:'reabertura_test'});try{await garantirSchemaReabertura(secondPool);}finally{await secondPool.end();}
