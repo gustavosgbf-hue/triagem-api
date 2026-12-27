@@ -85,6 +85,7 @@ import {
 } from "./agendamento-acesso.js";
 import { registrarRotasRepasses } from "./medico-repasses-admin.js";
 import { registrarRotasFinanceiro } from "./financeiro-marketing.js";
+import { registrarRotaMargemGooglePalavras } from "./google-keyword-margin.js";
 import { criarTokensIntegracao } from "./integracoes-tokens.js";
 import { registrarRotasAutopilot } from "./autopilot.js";
 import { registrarRotasOperacao } from "./operacao.js";
@@ -1136,13 +1137,13 @@ async function obterGoogleAdsAccessToken() {
 const obterGoogleAdsReportingAccessToken = createGoogleAdsReportingTokenProvider({ fallback: obterGoogleAdsAccessToken });
 
 // Consulta GAQL genérica (somente leitura) usada pelo financeiro.
-async function consultarGoogleAdsGaql(query) {
+async function consultarGoogleAdsGaql(query, {signal} = {}) {
   const cfg = googleAdsReportingConfig();
   const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const res = await fetch(`https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`,
-    { method: "POST", headers, body: JSON.stringify({ query }) });
+    { method: "POST", headers, body: JSON.stringify({ query }), ...(signal ? {signal} : {}) });
   const text = await res.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { raw: text }; }
@@ -11100,6 +11101,15 @@ app.post("/api/admin/modo-proprietario", checkAdmin, async (req, res) => {
   } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
 const financeiroMarketing = registrarRotasFinanceiro(app, { pool, checkAdmin, adminEmail: ADMIN_MEDICO_EMAIL, consultarGoogleAds: consultarGoogleAdsGaql, tokens: tokensIntegracao });
+registrarRotaMargemGooglePalavras(app, {
+  pool, checkAdmin,
+  consultarGoogleAds: (query, options) => {
+    if (!String(process.env.GOOGLE_ADS_REPORTING_SERVICE_ACCOUNT_JSON || "").trim()) {
+      throw new Error("relatorio_requer_conta_de_servico");
+    }
+    return consultarGoogleAdsGaql(query, options);
+  }
+});
 registrarRotasAutopilot(app, { pool, checkAdmin, tokens: tokensIntegracao, adminEmail: ADMIN_MEDICO_EMAIL, financeiro: financeiroMarketing });
 registrarRotasOperacao(app, { pool, checkAdmin });
 registrarRotasMetaAtribuicao(app, { pool, checkAdmin });
