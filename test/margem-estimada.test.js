@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { faixaTaxa, faixaImposto, estimarConsulta, grupoConsulta, montarEstimativa } from "../margem-estimada.js";
+
+const ADMIN = "admin@example.test";
+const base = { bruto_centavos: 4990, reembolso_centavos: 0, taxa_gateway_centavos: null, imposto_centavos: null };
+
+test("Stripe cartão bate com a amostra conferida", () => {
+  assert.deepEqual(faixaTaxa({ ...base, gateway: "stripe", metodo: "cartao" }), { min: 238, max: 238, origem: "amostra_conferida" });
+  assert.equal(faixaTaxa({ ...base, bruto_centavos: 5990, gateway: "stripe", metodo: "cartao" }).min, 278);
+});
+
+test("Pix e imposto saem como faixa hipotética; valor gravado prevalece", () => {
+  assert.deepEqual(faixaTaxa({ ...base, gateway: "pagbank", metodo: "pix" }), { min: 49, max: 99, origem: "hipotese" });
+  assert.deepEqual(faixaImposto(base), { min: 649, max: 798, origem: "hipotese" });
+  assert.equal(faixaTaxa({ ...base, taxa_gateway_centavos: 60, metodo: "pix" }).origem, "confirmada");
+  assert.equal(faixaImposto({ ...base, imposto_centavos: 500 }).max, 500);
+});
+
+test("consulta 55% no Pix e no cartão", () => {
+  const pix = estimarConsulta({ ...base, gateway: "pagbank", metodo: "pix", contribuicao_centavos: 2245 });
+  assert.equal(pix.otimista, 2245 - 49 - 649);
+  assert.equal(pix.pessimista, 2245 - 99 - 798);
+  const cartao = estimarConsulta({ ...base, gateway: "stripe", metodo: "cartao", contribuicao_centavos: 2245 });
+  assert.equal(cartao.otimista, 2245 - 238 - 649);
+  assert.equal(estimarConsulta({ ...base, contribuicao_centavos: null }), null);
+});
+
+test("grupos pela regra real de repasse", () => {
+  assert.equal(grupoConsulta({ medico_email: ADMIN }, ADMIN), "propria");
+  assert.equal(grupoConsulta({ medico_email: "x@y", medico_nome: "Mariana Queiroz Paiva" }, ADMIN), "repasse_55");
+  assert.equal(grupoConsulta({ medico_email: "x@y", medico_nome: "Mariana Martins Castro" }, ADMIN), "repasse_70");
+  assert.equal(grupoConsulta({ tipo: "renovacao_digital", medico_email: ADMIN }, ADMIN), "renovacao");
+  assert.equal(grupoConsulta({}, ADMIN), "sem_medico");
+});
+
+test("agregação por canal e grupo, sem dados de paciente", () => {
+  const rows = [
+    { ...base, tem_click_google: true, gateway: "pagbank", metodo: "pix", contribuicao_centavos: 4990, medico_email: ADMIN },
+    { ...base, tem_click_google: true, gateway: "stripe", metodo: "cartao", contribuicao_centavos: 2245, medico_email: "g@x", medico_nome: "Gabriel Bomfim" },
+    { ...base, tem_click_google: false, gateway: "pagbank", metodo: "pix", contribuicao_centavos: null }
+  ];
+  const r = montarEstimativa(rows, { adminEmail: ADMIN });
+  const g = r.canais.find(c => c.canal === "google");
+  assert.equal(g.consultas, 2);
+  assert.equal(g.estimaveis, 2);
+  assert.ok(g.margem_media_pessimista_centavos <= g.margem_media_otimista_centavos);
+  assert.equal(r.canais.find(c => c.canal === "outros").estimaveis, 0);
+  assert.deepEqual(r.grupos.filter(x => x.canal === "google").map(x => x.grupo), ["propria", "repasse_55"]);
+  assert.doesNotMatch(JSON.stringify(r), /Gabriel|g@x|admin@example/);
+});
