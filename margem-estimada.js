@@ -7,7 +7,7 @@
 //     em R$ 59,90) e Pix como faixa hipotética;
 //   - imposto: o configurado quando houver; senão, faixa hipotética 13% a 16%.
 // Nada é gravado e nada é enviado a terceiros.
-import { classificarFaixaMedico } from "./medico-ganhos.js";
+import { classificarFaixaMedico, GANHOS_INICIO_DATA } from "./medico-ganhos.js";
 
 export const PREMISSAS_PADRAO = Object.freeze({
   stripeCartao: { pontosBase: 399, fixaCentavos: 39, origem: "amostra_conferida" },
@@ -113,6 +113,80 @@ export function montarEstimativa(rows, { adminEmail, premissas = PREMISSAS_PADRA
   };
 }
 
+// Coorte de pacientes novos: margem acumulada em 30, 60 e 90 dias desde a
+// primeira compra. Só entra em cada janela quem já completou aquele prazo.
+// A chave do paciente (CPF) é usada só para agrupar e nunca sai daqui.
+export const JANELAS_DIAS = [30, 60, 90];
+
+export function montarCoorte(rows, { agora = new Date(), premissas = PREMISSAS_PADRAO } = {}) {
+  const porPaciente = new Map();
+  for (const r of rows) {
+    const k = String(r.paciente_chave || "");
+    if (!k) continue;
+    if (!porPaciente.has(k)) porPaciente.set(k, { primeiro: new Date(r.primeiro_pagamento), linhas: [] });
+    porPaciente.get(k).linhas.push(r);
+  }
+  const canais = {};
+  for (const { primeiro, linhas } of porPaciente.values()) {
+    const inicial = linhas.find(l => new Date(l.pagamento_confirmado_em).getTime() === primeiro.getTime());
+    if (!inicial) continue; // primeira compra ainda sem margem apurada
+    const canal = inicial.tem_click_google ? "google" : "outros";
+    const c = canais[canal] ||= { canal, pacientes: 0, primeira: { n: 0, pessimista: 0, otimista: 0 }, janelas: Object.fromEntries(JANELAS_DIAS.map(d => [d, { pacientes: 0, consultas: 0, pessimista: 0, otimista: 0 }])) };
+    c.pacientes++;
+    const e0 = estimarConsulta(inicial, premissas);
+    if (e0) { c.primeira.n++; c.primeira.pessimista += e0.pessimista; c.primeira.otimista += e0.otimista; }
+    for (const d of JANELAS_DIAS) {
+      const fim = primeiro.getTime() + d * 864e5;
+      if (fim > agora.getTime()) continue;
+      const j = c.janelas[d];
+      j.pacientes++;
+      for (const l of linhas) {
+        if (new Date(l.pagamento_confirmado_em).getTime() >= fim) continue;
+        const e = estimarConsulta(l, premissas);
+        if (!e) continue;
+        j.consultas++; j.pessimista += e.pessimista; j.otimista += e.otimista;
+      }
+    }
+  }
+  return Object.values(canais).map(c => ({
+    canal: c.canal,
+    pacientes_novos: c.pacientes,
+    primeira_compra_pessimista_centavos: media(c.primeira.pessimista, c.primeira.n),
+    primeira_compra_otimista_centavos: media(c.primeira.otimista, c.primeira.n),
+    janelas: JANELAS_DIAS.map(d => {
+      const j = c.janelas[d];
+      return {
+        dias: d,
+        pacientes_maduros: j.pacientes,
+        consultas_por_paciente: j.pacientes ? Math.round((j.consultas / j.pacientes) * 100) / 100 : null,
+        margem_acumulada_pessimista_centavos: media(j.pessimista, j.pacientes),
+        margem_acumulada_otimista_centavos: media(j.otimista, j.pacientes)
+      };
+    })
+  }));
+}
+
+// Custo por compra e por paciente novo do Google, a partir do gasto diário gravado.
+export function montarCustos({ gastoCentavos, diasComGasto, diasPeriodo, comprasGoogle, novosGoogle, margemGoogle }) {
+  const completo = diasComGasto >= diasPeriodo;
+  const porCompra = completo && comprasGoogle ? Math.round(gastoCentavos / comprasGoogle) : null;
+  const porNovo = completo && novosGoogle ? Math.round(gastoCentavos / novosGoogle) : null;
+  return {
+    gasto_google_centavos: gastoCentavos,
+    dias_com_gasto: diasComGasto,
+    dias_periodo: diasPeriodo,
+    gasto_completo: completo,
+    compras_google: comprasGoogle,
+    pacientes_novos_google: novosGoogle,
+    custo_por_compra_centavos: porCompra,
+    custo_por_paciente_novo_centavos: porNovo,
+    resultado_por_compra_pessimista_centavos: porCompra === null || margemGoogle?.pessimista == null ? null : margemGoogle.pessimista - porCompra,
+    resultado_por_compra_otimista_centavos: porCompra === null || margemGoogle?.otimista == null ? null : margemGoogle.otimista - porCompra
+  };
+}
+
+const hojeFortaleza = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(new Date());
+
 const DATA = /^\d{4}-\d{2}-\d{2}$/;
 
 export function registrarRotaMargemEstimada(app, { pool, checkAdmin, adminEmail, garantirTabela }) {
@@ -134,7 +208,60 @@ export function registrarRotaMargemEstimada(app, { pool, checkAdmin, adminEmail,
             AND cm.encerrado_em <  (($2::date + 1)::timestamp AT TIME ZONE 'America/Fortaleza')`,
         [de, ate]
       );
-      return res.json({ ok: true, periodo: { de, ate }, ...montarEstimativa(rows, { adminEmail }) });
+      const est = montarEstimativa(rows, { adminEmail });
+      // Pacientes cuja primeira compra (histórico todo) caiu no período, com as consultas dos 90 dias seguintes.
+      const coorteQ = await pool.query(
+        `WITH primeiros AS (
+           SELECT regexp_replace(cpf, '\\D', '', 'g') AS k, MIN(pagamento_confirmado_em) AS primeiro
+             FROM fila_atendimentos
+            WHERE pagamento_status = 'confirmado' AND pagamento_confirmado_em IS NOT NULL
+              AND length(regexp_replace(COALESCE(cpf, ''), '\\D', '', 'g')) = 11
+            GROUP BY 1)
+         SELECT md5(p.k) AS paciente_chave, p.primeiro AS primeiro_pagamento, f.pagamento_confirmado_em, f.tipo,
+                cm.tem_click_google, cm.gateway, cm.metodo, cm.bruto_centavos, cm.reembolso_centavos,
+                cm.taxa_gateway_centavos, cm.imposto_centavos, cm.contribuicao_centavos
+           FROM primeiros p
+           JOIN fila_atendimentos f ON regexp_replace(COALESCE(f.cpf, ''), '\\D', '', 'g') = p.k
+           JOIN consulta_margem cm ON cm.atendimento_id = f.id
+          WHERE p.primeiro >= ($1::date::timestamp AT TIME ZONE 'America/Fortaleza')
+            AND p.primeiro <  (($2::date + 1)::timestamp AT TIME ZONE 'America/Fortaleza')
+            AND f.pagamento_status = 'confirmado'
+            AND f.pagamento_confirmado_em < p.primeiro + INTERVAL '90 days'`,
+        [GANHOS_INICIO_DATA, hojeFortaleza()]
+      );
+      // A coorte não depende do período escolhido: usa todos os pacientes novos desde o início da apuração.
+      const coorte = montarCoorte(coorteQ.rows);
+      const gastoQ = await pool.query(
+        `SELECT COALESCE(SUM(custo_centavos), 0)::bigint AS gasto, COUNT(DISTINCT dia)::int AS dias
+           FROM marketing_gasto_diario
+          WHERE canal = 'google_ads' AND dia >= $1::date AND dia <= $2::date`,
+        [de, ate]
+      );
+      const novosQ = await pool.query(
+        `WITH primeiros AS (
+           SELECT DISTINCT ON (regexp_replace(cpf, '\\D', '', 'g')) id, pagamento_confirmado_em
+             FROM fila_atendimentos
+            WHERE pagamento_status = 'confirmado' AND pagamento_confirmado_em IS NOT NULL
+              AND length(regexp_replace(COALESCE(cpf, ''), '\\D', '', 'g')) = 11
+            ORDER BY regexp_replace(cpf, '\\D', '', 'g'), pagamento_confirmado_em)
+         SELECT COUNT(*)::int AS n
+           FROM primeiros p JOIN consulta_margem cm ON cm.atendimento_id = p.id
+          WHERE cm.tem_click_google
+            AND p.pagamento_confirmado_em >= ($1::date::timestamp AT TIME ZONE 'America/Fortaleza')
+            AND p.pagamento_confirmado_em <  (($2::date + 1)::timestamp AT TIME ZONE 'America/Fortaleza')`,
+        [de, ate]
+      );
+      const diasPeriodo = Math.round((Date.parse(ate) - Date.parse(de)) / 864e5) + 1;
+      const g = est.canais.find(c => c.canal === "google");
+      const custos = montarCustos({
+        gastoCentavos: Number(gastoQ.rows[0]?.gasto || 0),
+        diasComGasto: Number(gastoQ.rows[0]?.dias || 0),
+        diasPeriodo,
+        comprasGoogle: g ? g.consultas : 0,
+        novosGoogle: Number(novosQ.rows[0]?.n || 0),
+        margemGoogle: g ? { pessimista: g.margem_media_pessimista_centavos, otimista: g.margem_media_otimista_centavos } : null
+      });
+      return res.json({ ok: true, periodo: { de, ate }, ...est, custos, coorte, coorte_desde: GANHOS_INICIO_DATA });
     } catch (e) {
       return res.status(500).json({ ok: false, error: e.message });
     }
