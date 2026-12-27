@@ -34,7 +34,7 @@ import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
 import cors from "cors";
 import { google } from "googleapis";
-import { createGoogleAdsReportingTokenProvider } from "./google-ads-reporting-auth.js";
+import { createGoogleAdsReportingTokenProvider, googleAdsReportingConfig } from "./google-ads-reporting-auth.js";
 import pg from "pg";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
@@ -1137,10 +1137,9 @@ const obterGoogleAdsReportingAccessToken = createGoogleAdsReportingTokenProvider
 
 // Consulta GAQL genérica (somente leitura) usada pelo financeiro.
 async function consultarGoogleAdsGaql(query) {
-  const cfg = googleAdsOfflineConfig();
+  const cfg = googleAdsReportingConfig();
   const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const res = await fetch(`https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`,
     { method: "POST", headers, body: JSON.stringify({ query }) });
@@ -1152,13 +1151,12 @@ async function consultarGoogleAdsGaql(query) {
 }
 
 async function listarCampanhasGoogleAdsAdmin() {
-  const cfg = googleAdsOfflineConfig();
+  const cfg = googleAdsReportingConfig();
   const token = await obterGoogleAdsReportingAccessToken();
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json"
   };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const endpoint = `https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`;
   const query = `SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.bidding_strategy_type, campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros, campaign.start_date, campaign_budget.amount_micros FROM campaign WHERE campaign.status != 'REMOVED' ORDER BY campaign.name`;
@@ -1181,10 +1179,9 @@ async function listarCampanhasGoogleAdsAdmin() {
 }
 
 async function metricasDiariasGoogleAdsAdmin() {
-  const cfg = googleAdsOfflineConfig();
+  const cfg = googleAdsReportingConfig();
   const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const endpoint = `https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`;
   const query = `SELECT segments.date, campaign.id, campaign.name, campaign.status, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.all_conversions, metrics.conversions_value FROM campaign WHERE segments.date DURING LAST_30_DAYS ORDER BY segments.date, campaign.name`;
@@ -1209,10 +1206,9 @@ async function metricasDiariasGoogleAdsAdmin() {
 }
 
 async function listarAdsGoogleAdsAdmin() {
-  const cfg = googleAdsOfflineConfig();
+  const cfg = googleAdsReportingConfig();
   const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const endpoint = `https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`;
   const query = `SELECT campaign.id, campaign.name, ad_group.id, ad_group.name, ad_group_ad.status, ad_group_ad.ad.id, ad_group_ad.ad.name, ad_group_ad.ad.final_urls, ad_group_ad.ad.responsive_search_ad.headlines, ad_group_ad.ad.responsive_search_ad.descriptions, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.review_status, ad_group_ad.policy_summary.policy_topic_entries FROM ad_group_ad WHERE campaign.status != 'REMOVED' ORDER BY campaign.name`;
