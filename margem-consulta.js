@@ -13,7 +13,7 @@ import {
 export const MARGEM_VERSAO_REGRA = "2026-11-26.1";
 
 // Motivos de inelegibilidade em que o médico de fato não recebe repasse.
-const MOTIVOS_SEM_REPASSE = new Set(["estorno", "pagamento_nao_confirmado", "sem_resposta", "cancelado", "status_nao_confirmado", "renovacao"]);
+const MOTIVOS_SEM_REPASSE = new Set(["estorno", "pagamento_nao_confirmado", "cancelado", "status_nao_confirmado", "renovacao"]);
 
 export function identificarGateway(at) {
   const metodo = String(at?.pagamento_metodo || "").trim().toLowerCase();
