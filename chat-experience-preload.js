@@ -1,3 +1,4 @@
+import { statusChat, garantirSchemaReabertura, sqlChatReaberto } from './reabertura.js';
 import express from 'express';
 import pg from 'pg';
 import jwt from 'jsonwebtoken';
@@ -212,7 +213,7 @@ function installChatExperience(app) {
         ok: true,
         atendimento: {
           id: atendimento.id,
-          status: atendimento.status,
+          status: await statusChat(pool,atendimento),
           medico_nome: atendimento.medico_nome || null,
         },
         mensagens: rows,
@@ -240,7 +241,7 @@ function installChatExperience(app) {
       if (String(atendimento.tipo || '').toLowerCase().startsWith('renovacao_')) {
         return res.status(403).json({ ok: false, error: 'Renovação de receita não possui chat. A solicitação será analisada com a documentação enviada.' });
       }
-      if (String(atendimento.status || '').toLowerCase() !== 'assumido' || !atendimento.medico_id) {
+      if ((await statusChat(pool,atendimento)) !== 'assumido' || !atendimento.medico_id) {
         return res.status(409).json({ ok: false, error: 'Este atendimento não está mais disponível para novas mensagens.' });
       }
 

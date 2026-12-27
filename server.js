@@ -1,3 +1,6 @@
+import { garantirSchemaReabertura, criarServicoReabertura, chatReaberto, sqlChatReaberto, statusChat, encerrarChatReaberto, existePedidoReabertura, reabrirManualSemPedido } from "./reabertura.js";
+import webPushReabertura from "web-push";
+import { criarNotificacoesReabertura } from "./reabertura-notificacoes.js";
 import { previewSandboxModalidades, montarInterpretadorSandbox } from './v4-sandbox-modalidades.js';
 import { previewAssistenteAgenda, montarInterpretadorAgenda } from './v4-assistente-agenda.js';
 import { registrarSandboxAdminV4 } from './v4-admin-sandbox.js';
@@ -31,6 +34,7 @@ import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
 import cors from "cors";
 import { google } from "googleapis";
+import { createGoogleAdsReportingTokenProvider, googleAdsReportingConfig } from "./google-ads-reporting-auth.js";
 import pg from "pg";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
@@ -1130,12 +1134,13 @@ async function obterGoogleAdsAccessToken() {
   return googleAdsTokenCache.token;
 }
 
+const obterGoogleAdsReportingAccessToken = createGoogleAdsReportingTokenProvider({ fallback: obterGoogleAdsAccessToken });
+
 // Consulta GAQL genérica (somente leitura) usada pelo financeiro.
 async function consultarGoogleAdsGaql(query) {
-  const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const cfg = googleAdsReportingConfig();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const res = await fetch(`https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`,
     { method: "POST", headers, body: JSON.stringify({ query }) });
@@ -1147,13 +1152,12 @@ async function consultarGoogleAdsGaql(query) {
 }
 
 async function listarCampanhasGoogleAdsAdmin() {
-  const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const cfg = googleAdsReportingConfig();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json"
   };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const endpoint = `https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`;
   const query = `SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.bidding_strategy_type, campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros, campaign.start_date, campaign_budget.amount_micros FROM campaign WHERE campaign.status != 'REMOVED' ORDER BY campaign.name`;
@@ -1176,10 +1180,9 @@ async function listarCampanhasGoogleAdsAdmin() {
 }
 
 async function metricasDiariasGoogleAdsAdmin() {
-  const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const cfg = googleAdsReportingConfig();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const endpoint = `https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`;
   const query = `SELECT segments.date, campaign.id, campaign.name, campaign.status, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.all_conversions, metrics.conversions_value FROM campaign WHERE segments.date DURING LAST_30_DAYS ORDER BY segments.date, campaign.name`;
@@ -1204,10 +1207,9 @@ async function metricasDiariasGoogleAdsAdmin() {
 }
 
 async function listarAdsGoogleAdsAdmin() {
-  const cfg = googleAdsOfflineConfig();
-  const token = await obterGoogleAdsAccessToken();
+  const cfg = googleAdsReportingConfig();
+  const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  if (process.env.GOOGLE_ADS_DEVELOPER_TOKEN) headers["developer-token"] = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const endpoint = `https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`;
   const query = `SELECT campaign.id, campaign.name, ad_group.id, ad_group.name, ad_group_ad.status, ad_group_ad.ad.id, ad_group_ad.ad.name, ad_group_ad.ad.final_urls, ad_group_ad.ad.responsive_search_ad.headlines, ad_group_ad.ad.responsive_search_ad.descriptions, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.review_status, ad_group_ad.policy_summary.policy_topic_entries FROM ad_group_ad WHERE campaign.status != 'REMOVED' ORDER BY campaign.name`;
@@ -3243,6 +3245,11 @@ async function checkMedico(req, res, next) {
 }
 
 const autenticarMedico = checkMedico;
+const reaberturaNotificacoes = criarNotificacoesReabertura({pool,acesso:acessoAtendimento,webPush:webPushReabertura,adminEmail:ADMIN_MEDICO_EMAIL});
+criarServicoReabertura({pool,acesso:acessoAtendimento,checkMedico,decodificarMedico:decodificarMedicoRequest,
+  notificarMedico:reaberturaNotificacoes.notificarMedico,notificarPaciente:reaberturaNotificacoes.notificarPaciente,notificarAdmin:reaberturaNotificacoes.notificarAdmin,adminEmail:ADMIN_MEDICO_EMAIL}).install(app,rlGeral);
+garantirSchemaReabertura(pool).catch(e=>console.warn('[REABERTURA] schema',e?.code||e?.name));
+setInterval(()=>reaberturaNotificacoes.processar().catch(e=>console.warn('[REABERTURA] notificações',e?.code||e?.name)),60000).unref?.();
 
 // Link de continuidade emitido exclusivamente por médico ativo responsável.
 app.post("/api/medico/atendimento/:id/link-paciente", checkMedico, async (req,res) => {
@@ -5540,10 +5547,11 @@ app.post("/api/chat/upload", rlUpload, upload.single("arquivo"), async (req, res
       const med = decodificarMedicoRequest(req);
       if (!med) return res.status(401).json({ ok: false, error: "Token de medico obrigatorio" });
       if (!medicoPodeEscreverNoAtendimento(med, atendimento.rows[0])) return res.status(403).json({ ok: false, error: "Medico nao vinculado ao atendimento" });
+      if (atendimento.rows[0].status==='encerrado' && await existePedidoReabertura(pool,atendimentoId) && !(await chatReaberto(pool,atendimentoId))) return res.status(409).json({ok:false,error:"O acompanhamento não está aberto."});
       req.body.autorId = med.id;
     } else if (String(atendimento.rows[0].tipo || "").startsWith("renovacao_")) {
       return res.status(403).json({ ok: false, error: "Renovação de receita não possui chat. Sua receita anterior e as informações do formulário serão avaliadas pelo médico." });
-    } else if (atendimento.rows[0].status !== "assumido") {
+    } else if ((await statusChat(pool,atendimento.rows[0])) !== "assumido") {
       return res.status(403).json({ ok: false, error: "Chat indisponivel para envio neste atendimento" });
     } else {
       const acessoEnvio = await acessoAtendimento.avaliar(req, atendimentoId);
@@ -5585,10 +5593,11 @@ app.post("/api/chat/enviar", rlMensagem, async (req, res) => {
       const med = decodificarMedicoRequest(req);
       if (!med) return res.status(401).json({ ok: false, error: "Token de medico obrigatorio" });
       if (!medicoPodeEscreverNoAtendimento(med, atendimento.rows[0])) return res.status(403).json({ ok: false, error: "Medico nao vinculado ao atendimento" });
+      if (atendimento.rows[0].status==='encerrado' && await existePedidoReabertura(pool,atendimentoId) && !(await chatReaberto(pool,atendimentoId))) return res.status(409).json({ok:false,error:"O acompanhamento não está aberto."});
       autorIdSeguro = med.id;
     } else if (String(atendimento.rows[0].tipo || "").startsWith("renovacao_")) {
       return res.status(403).json({ ok: false, error: "Renovação de receita não possui chat. Sua receita anterior e as informações do formulário serão avaliadas pelo médico." });
-    } else if (atendimento.rows[0].status !== "assumido") {
+    } else if ((await statusChat(pool,atendimento.rows[0])) !== "assumido") {
       return res.status(403).json({ ok: false, error: "Chat indisponivel para envio neste atendimento" });
     } else {
       const acessoEnvio = await acessoAtendimento.avaliar(req, atendimentoId);
@@ -5735,6 +5744,7 @@ app.get("/api/atendimento/status/:id", async (req, res) => {
     try { acessoStatus = await acessoAtendimento.avaliar(req, at.id); }
     catch (e) { console.warn("[STATUS] Verificação de acesso falhou:", e.message); }
     if (acessoStatus.chaveNova) exporChave(res, at.id, acessoStatus.chaveNova);
+    if (acessoStatus.ok && at.status==='encerrado') at.status = await statusChat(pool,at);
     let atResposta;
     if (acessoStatus.ok && acessoStatus.papel === "medico") atResposta = at;
     else if (acessoStatus.ok) atResposta = { ...resumoPublicoAtendimento(at), nome: at.nome, tel: at.tel, cpf: at.cpf, email: at.email, data_nascimento: at.data_nascimento };
@@ -11253,6 +11263,9 @@ app.get("/api/fila", checkMedico, async (req, res) => {
       ];
     }
     const result = await pool.query(query, params || []);
+    await garantirSchemaReabertura(pool);
+    const reabertos = await pool.query(`SELECT id,nome,tel,cpf,tipo,triagem,'assumido' AS status,pagamento_status,medico_id,medico_nome,meet_link,criado_em,pagamento_confirmado_em,assumido_em,data_nascimento,idade,sexo,alergias,cronicas,medicacoes,queixa,solicita,horario_agendado,categoria_atendimento,especialidade_solicitada,valor_cobrado_centavos,fallback_decisao,prioridade_medico_id,prioridade_ate,TRUE AS reabertura_ativa FROM fila_atendimentos f WHERE f.medico_id=$1 AND ${sqlChatReaberto('f')} ORDER BY criado_em ASC`,[req.medico.id]);
+    result.rows.push(...reabertos.rows);
     const fila = [];
     for (const row of result.rows) {
       try {
@@ -11745,6 +11758,9 @@ app.post("/api/atendimento/encerrar", checkMedico, async (req, res) => {
     if (!souAdminEncerrar && !medicoPodeEscreverNoAtendimento(req.medico, responsavel.rows[0])) {
       return res.status(403).json({ ok: false, error: "Medico nao vinculado ao atendimento" });
     }
+    const fechamentoReaberto = await encerrarChatReaberto(pool,filaId,req.medico.id);
+    if(fechamentoReaberto?.forbidden) return res.status(403).json({ok:false,error:"Medico nao vinculado ao acompanhamento"});
+    if(fechamentoReaberto) return res.json({ok:true,atendimento:fechamentoReaberto.atendimento});
     const medicoEmail = responsavel.rows[0].medico_email;
     const exibirAvaliacao = medicoEmail === ADMIN_MEDICO_EMAIL
       && mostrar_avaliacao_google === true;
@@ -11774,20 +11790,8 @@ app.post("/api/atendimento/reabrir", autenticarMedico, async (req, res) => {
   try {
     const { filaId } = req.body || {};
     if (!filaId) return res.status(400).json({ ok: false, error: "filaId obrigatorio" });
-    const check = await pool.query(
-      "SELECT id, medico_id, status FROM fila_atendimentos WHERE id=$1",
-      [filaId]
-    );
-    if (check.rowCount === 0) return res.status(404).json({ ok: false, error: "Atendimento nao encontrado" });
-    const at = check.rows[0];
-    if (at.status !== "encerrado") return res.status(400).json({ ok: false, error: "Apenas atendimentos encerrados podem ser reabertos" });
-    if (String(at.medico_id) !== String(req.medico.id)) return res.status(403).json({ ok: false, error: "Voce nao foi o medico deste atendimento" });
-    const result = await pool.query(
-      "UPDATE fila_atendimentos SET status='assumido', encerrado_em=NULL, status_atendimento=NULL WHERE id=$1 RETURNING *",
-      [filaId]
-    );
-    console.log("[REABRIR] Atendimento #" + filaId + " reaberto pelo medico " + req.medico.nome);
-    return res.json({ ok: true, atendimento: result.rows[0] });
+    const resposta=await reabrirManualSemPedido(pool,filaId,req.medico.id);
+    return res.status(resposta.http).json(resposta.body||{ok:false,error:resposta.error});
   } catch(e) {
     console.error("[REABRIR]", e.message);
     return res.status(500).json({ ok: false, error: "Erro ao reabrir atendimento" });

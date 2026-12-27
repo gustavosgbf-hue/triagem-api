@@ -1,3 +1,4 @@
+import { statusChat, garantirSchemaReabertura, sqlChatReaberto } from './reabertura.js';
 import express from 'express';
 import pg from 'pg';
 import jwt from 'jsonwebtoken';
@@ -114,7 +115,7 @@ function installPatientChatUpload(app) {
       if (!['confirmado','isento_admin'].includes(String(atendimento.pagamento_status || '').toLowerCase())) {
         return res.status(402).json({ ok: false, error: 'Pagamento confirmado é necessário para enviar anexos.' });
       }
-      if (String(atendimento.status || '').toLowerCase() !== 'assumido' || !atendimento.medico_id) {
+      if ((await statusChat(pool,atendimento)) !== 'assumido' || !atendimento.medico_id) {
         return res.status(409).json({ ok: false, error: 'Este atendimento não está disponível para novos anexos.' });
       }
 

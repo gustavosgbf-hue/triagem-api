@@ -1,3 +1,4 @@
+import { statusChat, garantirSchemaReabertura, sqlChatReaberto } from './reabertura.js';
 import './mobile-beta-test-preload.js';
 import express from 'express';
 import pg from 'pg';
@@ -94,12 +95,13 @@ function installPatientHistoryRoutes(app) {
       const cpf = normalizeCpf(paciente.cpf);
       if (phone.length < 10) return res.json({ ok: true, atendimentos: [] });
 
+      await garantirSchemaReabertura(pool);
       const result = await pool.query(
         `SELECT
            ((f.id)::text)::int AS id,
            NULLIF(TRIM(COALESCE(f.medico_nome,'')), '') AS profissional_nome,
            NULLIF(TRIM(COALESCE(f.tipo,'')), '') AS tipo,
-           NULLIF(TRIM(COALESCE(f.status,'')), '') AS status,
+           CASE WHEN ${sqlChatReaberto('f')} THEN 'assumido' ELSE NULLIF(TRIM(COALESCE(f.status,'')), '') END AS status,
            NULLIF(TRIM(COALESCE(f.triagem,'')), '') AS resumo,
            COALESCE(
              NULLIF(NULL::text,'')::timestamptz,
@@ -292,7 +294,7 @@ function installPatientHistoryRoutes(app) {
         ok: true,
         atendimento: {
           id: atendimento.id,
-          status: atendimento.status,
+          status: await statusChat(pool,atendimento),
           medico_nome: atendimento.medico_nome || null,
           etapa: etapaDoAtendimento(atendimento),
         },
@@ -315,7 +317,7 @@ function installPatientHistoryRoutes(app) {
       if (!['confirmado','isento_admin'].includes(String(atendimento.pagamento_status || '').toLowerCase())) {
         return res.status(402).json({ ok: false, error: 'O acesso ao atendimento exige pagamento confirmado.' });
       }
-      if (String(atendimento.status || '').toLowerCase() !== 'assumido' || !atendimento.medico_id) {
+      if ((await statusChat(pool,atendimento)) !== 'assumido' || !atendimento.medico_id) {
         return res.status(409).json({ ok: false, error: 'O chat será liberado quando um médico assumir o atendimento.' });
       }
 
