@@ -15570,7 +15570,7 @@ const julieTemplateDispatcher = createJulieTemplateDispatcher(pool, {
 julieTemplateDispatcher.start();
 // Piloto OFF por padrão. O link deve vir de evento confiável após assinatura Memed.
 const julieMemedRenewal = createJulieMemedRenewal(pool, {
-  enabled: process.env.JULIE_MEMED_RENEWAL_ENABLED === "true",
+  enabled: process.env.JULIE_MEMED_RENEWAL_ENABLED === "true" && process.env.JULIE_MEMED_SIGNATURE_VERIFIED === "true",
   send: julieSendText
 });
 julieMemedRenewal.start();
