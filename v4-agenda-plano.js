@@ -91,7 +91,7 @@ export function simularPlano({ operacoes, slots, config, agora = Date.now(), res
   for (const op of operacoes) {
     if (op.tipo === 'imediato') {
       diff.imediato = op;
-      resumo.push({ contexto: 'imediato', texto: op.acao === 'desativar' ? 'Desligar o imediato' : op.acao === 'estender' ? 'Estender o imediato em ' + op.minutos + ' min' : 'Ficar no imediato por ' + (op.minutos ?? 30) + ' min' + (op.modalidades ? ' (' + op.modalidades.map(m => m === 'video' ? 'vídeo' : 'chat').join(' e ') + ')' : '') });
+      resumo.push({ contexto: 'imediato', acao: op.acao, minutos: op.minutos ?? (op.acao === 'ativar' ? 30 : null), modalidades: op.modalidades || null, texto: op.acao === 'desativar' ? 'Desligar o imediato' : op.acao === 'estender' ? 'Estender o imediato em ' + op.minutos + ' min' : 'Ficar no imediato por ' + (op.minutos ?? 30) + ' min' + (op.modalidades ? ' (' + op.modalidades.map(m => m === 'video' ? 'vídeo' : 'chat').join(' e ') + ')' : '') });
       continue;
     }
     const dias = diasDaOperacao(op, agora);
@@ -99,7 +99,7 @@ export function simularPlano({ operacoes, slots, config, agora = Date.now(), res
     if (!dias.length) return bad('Nenhum dia futuro nesse período.');
     if (op.tipo === 'bloquear' || op.tipo === 'desbloquear') {
       for (const d of dias) { if (op.tipo === 'bloquear') { if (!bloq.has(d)) { bloq.add(d); diff.bloquear.push(d); } } else if (bloq.delete(d)) diff.desbloquear.push(d); }
-      resumo.push({ contexto: 'agendamentos', texto: (op.tipo === 'bloquear' ? 'Bloquear ' : 'Desbloquear ') + (dias.length === 1 ? fmtDia(dias[0]) : dias.length + ' dias') });
+      resumo.push({ contexto: 'agendamentos', acao: op.tipo, quando: dias.length === 1 ? fmtDia(dias[0]) : dias.length + ' dias', datas: dias.slice(0, 31), texto: (op.tipo === 'bloquear' ? 'Bloquear ' : 'Desbloquear ') + (dias.length === 1 ? fmtDia(dias[0]) : dias.length + ' dias') });
       continue;
     }
     if (op.tipo === 'abrir' && op.modalidade !== 'chat' && !videoLiberado) {
@@ -125,8 +125,9 @@ export function simularPlano({ operacoes, slots, config, agora = Date.now(), res
       }
     }
     const per = (op.inicio != null ? op.inicio + '–' + op.fim : 'dia inteiro');
-    const quando = op.recorrencia ? 'toda ' + op.recorrencia.dias.map(x => NOMES[x]).join(', ') + ' até ' + op.recorrencia.ate.split('-').reverse().slice(0, 2).join('/') : dias.length === 1 ? fmtDia(dias[0]) : dias.length + ' dias';
-    resumo.push({ contexto: 'agendamentos', texto: (op.tipo === 'abrir' ? 'Abrir ' : 'Fechar ') + per + ', ' + quando + (op.tipo === 'abrir' ? ' · ' + (op.modalidade === 'ambos' ? 'chat e vídeo' : op.modalidade === 'video' ? 'vídeo' : 'chat') : ''), horarios: n });
+    const curto = x => NOMES[x].slice(0, 3).replace(/^./, c => c.toUpperCase());
+    const quando = op.recorrencia ? op.recorrencia.dias.map(curto).join(', ') + ' até ' + op.recorrencia.ate.split('-').reverse().slice(0, 2).join('/') : dias.length === 1 ? fmtDia(dias[0]) : dias.length + ' dias';
+    resumo.push({ contexto: 'agendamentos', acao: op.tipo, quando, periodo: per, modalidade: op.tipo === 'abrir' ? op.modalidade : null, dias: dias.length, texto: (op.tipo === 'abrir' ? 'Abrir ' : 'Fechar ') + per + ', ' + quando + (op.tipo === 'abrir' ? ' · ' + (op.modalidade === 'ambos' ? 'chat e vídeo' : op.modalidade === 'video' ? 'vídeo' : 'chat') : ''), horarios: n });
   }
   for (const k of Object.keys(mods)) if (!set.has(+new Date(k))) delete mods[k];
   const norm = normalizarDisponibilidadeParaSalvar([...set.values()]);

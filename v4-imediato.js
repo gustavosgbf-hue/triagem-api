@@ -106,6 +106,8 @@ export function registrarImediatoV4(app, { pool, authEspecialista, secret, confi
       oferta: of[0] ? { agendamento_id: of[0].id, solicitacao_id: of[0].v4_solicitacao_id, modalidade: of[0].modalidade, expira_em: of[0].v4_oferta_meio ? of[0].v4_oferta_checkout_ate : of[0].v4_oferta_expira_em, pagando: !!of[0].v4_oferta_meio } : null,
       pedidos,
       precos: { chat: preco(cfg, 'chat', 'imediato'), video: preco(cfg, 'video', 'imediato') },
+      // O que o médico recebe: é o número que importa na hora de aceitar.
+      honorarios: { chat: Math.round(preco(cfg, 'chat', 'imediato') * cfg.repassePercentual / 100), video: Math.round(preco(cfg, 'video', 'imediato') * cfg.repassePercentual / 100) },
     };
   }
 
