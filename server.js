@@ -3381,7 +3381,7 @@ app.post("/api/doctor", handleChat);
 
 // ── PAGBANK ───────────────────────────────────────────────────────────────────
 const PAGBANK_TOKEN = process.env.PAGBANK_TOKEN?.trim();
-const PAGBANK_URL   = "https://api.pagseguro.com";
+const PAGBANK_URL   = process.env.PAGBANK_URL || "https://api.pagseguro.com"; // ambiente de homologação pode apontar para um PagBank simulado
 const VALOR_CENTAVOS = 4990; // R$ 49,90 — fixo no backend
 const ESPECIALISTA_IMEDIATO_VALOR_CENTAVOS = 9990;
 const ESPECIALIDADES_IMEDIATAS = Object.freeze({
@@ -9558,7 +9558,7 @@ async function v4ConfirmarUpgradePagBank(orderId){
   if(!v.ok || valorPedidoPagBankCentavos(bruto)!==v.diff)return null;
   const total=v4TotalPago(ag)+v.diff;
   const repasse=calcularRepasse({totalPagoCentavos:total,repassePercentual:v.cfg.repassePercentual});
-  const {rows}=await pool.query(`UPDATE agendamentos_especialistas SET modalidade='video',v4_upgrade_status='pago',v4_upgrade_pago_centavos=$2,v4_total_pago_centavos=$3,v4_repasse_centavos=$4,valor_repasse=$4::numeric/100 WHERE id=$1 AND v4_upgrade_order_id=$5 AND v4_upgrade_status='aceito' AND modalidade='chat' AND pagamento_status='confirmado' AND COALESCE(v4_upgrade_pago_centavos,0)=0 RETURNING id,modalidade,v4_total_pago_centavos,v4_repasse_centavos`,[id,v.diff,total,repasse,orderId]);
+  const {rows}=await pool.query(`UPDATE agendamentos_especialistas SET modalidade='video',v4_upgrade_status='pago',v4_upgrade_pago_centavos=$2,v4_total_pago_centavos=$3,v4_repasse_centavos=$4::integer,valor_repasse=$4::integer::numeric/100 WHERE id=$1 AND v4_upgrade_order_id=$5 AND v4_upgrade_status='aceito' AND modalidade='chat' AND pagamento_status='confirmado' AND COALESCE(v4_upgrade_pago_centavos,0)=0 RETURNING id,modalidade,v4_total_pago_centavos,v4_repasse_centavos`,[id,v.diff,total,repasse,orderId]);
   return rows[0]||null;
 }
 app.post('/api/especialista/v4/upgrade/pagbank/webhook',async(req,res)=>{
@@ -9576,7 +9576,7 @@ async function v4ConfirmarUpgradeStripe(session){
   if(!ag||ag.v4_upgrade_order_id!==orderId||ag.v4_upgrade_status!=='aceito'||ag.modalidade!=='chat'||ag.pagamento_status!=='confirmado')return null;
   const v=v4ValidarUpgrade(ag);if(!v.ok||Number(session.amount_total)!==v.diff)return null;
   const total=v4TotalPago(ag)+v.diff,repasse=calcularRepasse({totalPagoCentavos:total,repassePercentual:v.cfg.repassePercentual});
-  const {rows}=await pool.query(`UPDATE agendamentos_especialistas SET modalidade='video',v4_upgrade_status='pago',v4_upgrade_pago_centavos=$2,v4_total_pago_centavos=$3,v4_repasse_centavos=$4,valor_repasse=$4::numeric/100 WHERE id=$1 AND v4_upgrade_order_id=$5 AND v4_upgrade_status='aceito' AND modalidade='chat' AND pagamento_status='confirmado' AND COALESCE(v4_upgrade_pago_centavos,0)=0 RETURNING id`,[id,v.diff,total,repasse,orderId]);
+  const {rows}=await pool.query(`UPDATE agendamentos_especialistas SET modalidade='video',v4_upgrade_status='pago',v4_upgrade_pago_centavos=$2,v4_total_pago_centavos=$3,v4_repasse_centavos=$4::integer,valor_repasse=$4::integer::numeric/100 WHERE id=$1 AND v4_upgrade_order_id=$5 AND v4_upgrade_status='aceito' AND modalidade='chat' AND pagamento_status='confirmado' AND COALESCE(v4_upgrade_pago_centavos,0)=0 RETURNING id`,[id,v.diff,total,repasse,orderId]);
   if(rows.length)console.log(`[V4-UPGRADE-STRIPE] consulta #${id} migrada para vídeo`);
   return rows[0]||null;
 }
