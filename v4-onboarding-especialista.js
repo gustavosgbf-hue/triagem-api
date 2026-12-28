@@ -28,9 +28,12 @@ export async function ensureV4OnboardingSchema(pool) {
 // Convite do especialista: o mesmo e-mail de boas-vindas que a equipe usa, com o link pessoal de criar a senha.
 const escHtml=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ESPECIALIDADE_TXT={psiquiatria:'psiquiatria',endocrinologia:'endocrinologia',ginecologia:'ginecologia',pediatria:'pediatria',geriatria:'geriatria',dermatologia:'dermatologia'};
-export function htmlConviteEspecialista({nomeExibicao,especialidade,link,pedidos=0}){
+export function htmlConviteEspecialista({nomeExibicao,especialidade,link,pedidos=0,tratamento}){
+  // O tratamento vem do formulário (Dr./Dra.); sem ele, o nome de exibição decide; sem nenhum, texto neutro.
+  const trat=tratamento==='dra'||tratamento==='dr'?tratamento:(/^dra\.?\s/i.test(String(nomeExibicao||''))?'dra':/^dr\.?\s/i.test(String(nomeExibicao||''))?'dr':'');
+  const vc=trat==='dra'?'a senhora':trat==='dr'?'o senhor':'você';
   const nome=escHtml(nomeExibicao||'Doutor(a)'),esp=escHtml(ESPECIALIDADE_TXT[especialidade]||especialidade||'sua especialidade'),url=escHtml(link);
-  const pedidosTxt=pedidos>0?`<p style="margin:0 0 16px">Já recebemos as primeiras solicitações de atendimento em ${esp}. Assim que criar seu acesso, o senhor já pode oferecer horários aos pacientes interessados.</p>`:'';
+  const pedidosTxt=pedidos>0?`<p style="margin:0 0 16px">Já recebemos as primeiras solicitações de atendimento em ${esp}. Assim que criar seu acesso, ${vc} já pode oferecer horários aos pacientes interessados.</p>`:'';
   const passo=(n,t)=>`<tr><td style="width:34px;vertical-align:top;padding:0 0 14px"><div style="width:24px;height:24px;border-radius:12px;background:#e3f1e8;color:#2f6f4e;font-size:12px;font-weight:bold;line-height:24px;text-align:center">${n}</div></td><td style="vertical-align:top;padding:2px 0 14px;font-size:15px;line-height:1.5;color:#26332d">${t}</td></tr>`;
   return `<!doctype html><html lang="pt-BR"><body style="margin:0;padding:0;background:#f3f5f3"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f5f3;font-family:Arial,Helvetica,sans-serif;color:#26332d"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e3e9e4;border-radius:22px"><tr><td style="padding:34px 32px 30px">
@@ -39,13 +42,13 @@ export function htmlConviteEspecialista({nomeExibicao,especialidade,link,pedidos
 <div style="height:1px;background:#e8ede9;margin:22px 0 24px"></div>
 <div style="display:inline-block;background:#e9f5ee;color:#2f7d55;font-size:13px;padding:7px 14px;border-radius:99px">&#10003; Acesso profissional liberado</div>
 <h1 style="margin:18px 0 6px;font-size:30px;line-height:1.15;color:#1d3a2c;letter-spacing:-.5px">Boas-vindas,<br>${nome}!</h1>
-<p style="margin:0 0 24px;font-size:16px;color:#7b8781">É um prazer ter o senhor conosco.</p>
+<p style="margin:0 0 24px;font-size:16px;color:#7b8781">É um prazer ter ${vc} conosco.</p>
 <div style="font-size:15px;line-height:1.6;color:#26332d"><p style="margin:0 0 16px">Recebemos seu contrato e seu acesso à plataforma está liberado. Crie sua senha pelo botão abaixo. O link é pessoal e vale por 24 horas.</p>${pedidosTxt}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 22px"><tr><td align="center" style="background:#3c8462;border-radius:14px"><a href="${url}" style="display:block;padding:17px 20px;color:#ffffff;text-decoration:none;font-size:16px;font-weight:bold">Criar meu acesso</a></td></tr></table>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f8f5;border:1px solid #e3ece6;border-radius:16px"><tr><td style="padding:22px 24px 10px"><div style="font-size:16px;font-weight:bold;color:#1d3a2c;margin-bottom:16px">Seus primeiros passos</div><table role="presentation" cellpadding="0" cellspacing="0">
 ${passo(1,'Crie sua senha pelo botão acima.')}${passo(2,'Na aba <b>Agenda</b>, abra os horários em que pode atender.')}${passo(3,'Na aba <b>Atendimento</b>, veja os pacientes interessados e ofereça um horário.')}
 </table></td></tr></table>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 8px"><tr><td style="border-left:2px solid #b9dcc7;padding:2px 0 2px 18px"><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#3c8462">EM BREVE</div><div style="font-size:17px;color:#1d3a2c;margin:6px 0">Atendimento imediato</div><div style="font-size:14px;line-height:1.6;color:#7b8781">Estamos preparando a opção de atendimento imediato, para que o senhor possa receber pacientes sempre que estiver disponível, sem agendamento prévio.</div></td></tr></table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 8px"><tr><td style="border-left:2px solid #b9dcc7;padding:2px 0 2px 18px"><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#3c8462">EM BREVE</div><div style="font-size:17px;color:#1d3a2c;margin:6px 0">Atendimento imediato</div><div style="font-size:14px;line-height:1.6;color:#7b8781">Estamos preparando a opção de atendimento imediato, para que ${vc} possa receber pacientes sempre que estiver disponível, sem agendamento prévio.</div></td></tr></table>
 <p style="margin:22px 0 4px;font-size:15px;color:#26332d">Qualquer dúvida, estamos à disposição.</p>
 <p style="margin:14px 0 0;font-size:15px;font-weight:bold;color:#1d3a2c">Equipe ConsultaJá24h</p>
 <div style="height:1px;background:#e8ede9;margin:24px 0 14px"></div>
@@ -101,7 +104,7 @@ export function registrarOnboardingEspecialistaV4(app,{pool,checkAdmin,medicoBlo
     try{
       const link=apiBaseUrl.endsWith('/')?apiBaseUrl+'especialista/redefinir-senha#token='+token:apiBaseUrl+'/especialista/redefinir-senha#token='+token;
       let pedidos=0;try{pedidos=Number((await pool.query("SELECT count(*)::int n FROM solicitacoes_especialistas WHERE especialidade=$1 AND status<>'encerrada'",[row.especialidade||val.especialidade])).rows[0]?.n)||0}catch{}
-      const html=htmlConviteEspecialista({nomeExibicao:row.nome_exibicao||nomeExibicao||row.nome,especialidade:row.especialidade||val.especialidade,link,pedidos});
+      const html=htmlConviteEspecialista({nomeExibicao:row.nome_exibicao||nomeExibicao||row.nome,especialidade:row.especialidade||val.especialidade,link,pedidos,tratamento:['dr','dra'].includes(b.tratamento)?b.tratamento:undefined});
       enviada=await sendMail({to:row.email,subject:'Boas-vindas à ConsultaJá24h | Crie seu acesso profissional',html,key:'v4-convite-'+row.id+'-'+hashTokenReset(token).slice(0,16)})===true;
     }catch{}
     return res.json({ok:true,especialista_id:row.id,convite:enviada?'enviado':'falha',publicado:false});
