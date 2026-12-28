@@ -90,6 +90,7 @@ import { criarTokensIntegracao } from "./integracoes-tokens.js";
 import { registrarRotasAutopilot } from "./autopilot.js";
 import { registrarRotasOperacao } from "./operacao.js";
 import { registrarRotasMetaAtribuicao } from "./meta-atribuicao.js";
+import { criarVideoEspecialista } from "./v4-video.js";
 import { registrarRotaMargemEstimada } from "./margem-estimada.js";
 import { criarModoProprietario } from "./modo-proprietario.js";
 import { criarConferenciaRecebimentos } from "./recebimentos.js";
@@ -9518,7 +9519,9 @@ app.get('/api/especialista/v4/consulta/:id/upgrade/status',authPaciente,async(re
     const ag=await v4ConsultarAgendamento(id);if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
     if(v4UpgradeLiberado()&&ag.v4_upgrade_status==='aceito'&&ag.v4_upgrade_order_id&&!String(ag.v4_upgrade_order_id).startsWith('CLAIM-'))await v4ConfirmarUpgradePagBank(ag.v4_upgrade_order_id);
     const atual=await v4ConsultarAgendamento(id);
-    res.set('Cache-Control','no-store');return res.json({ok:true,status:atual.v4_upgrade_status||'nenhum',modalidade:atual.modalidade,video_liberado:v4VideoLiberado()&&atual.modalidade==='video'&&(atual.pagamento_status==='confirmado')});
+    // Upgrade option is visible only when the doctor enabled it; otherwise the patient never sees it.
+    const vu=v4ValidarUpgrade(atual);const podeUpgrade=v4UpgradeLiberado()&&atual.config_medico?.aceitaUpgrade===true&&vu.ok;
+    res.set('Cache-Control','no-store');return res.json({ok:true,status:atual.v4_upgrade_status||'nenhum',modalidade:atual.modalidade,video_liberado:v4VideoLiberado()&&atual.modalidade==='video'&&(atual.pagamento_status==='confirmado'),upgrade_disponivel:podeUpgrade,diferenca_centavos:podeUpgrade?vu.diff:0});
   }catch(e){return res.status(503).json({ok:false,error:'Não foi possível consultar o status'});}
 });
 
@@ -13948,6 +13951,9 @@ app.put('/api/especialista/consulta/:id/prontuario', authEspecialista, async (re
 // ══════════════════════════════════════════════════════════════════════════════
 // CHAT ESPECIALISTA ↔ PACIENTE
 // ══════════════════════════════════════════════════════════════════════════════
+
+// Vídeo nas consultas de especialista (imediatas e agendadas): ver v4-video.js.
+criarVideoEspecialista({ pool, authEspecialista, authPaciente, videoLiberado: v4VideoLiberado, janelaOk: chatOfertaLiberado }).instalar(app);
 
 // GET /api/especialista/chat/:consultaId — busca mensagens da consulta
 app.get('/api/especialista/chat/:consultaId', authEspecialista, async (req, res) => {
