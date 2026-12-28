@@ -93,7 +93,7 @@ export function registrarOnboardingEspecialistaV4(app,{pool,checkAdmin,medicoBlo
         await db.query('ROLLBACK');started=false;return res.status(429).json({ok:false,error:'Aguarde dois minutos antes de reenviar.'});
       }
       if(!existing.length){
-        row=(await db.query("INSERT INTO especialistas (nome,nome_exibicao,email,crm,uf,rqe,especialidade,valor_consulta,ativo,visivel,disponibilidade,v4_config,v4_rqe_verificado_em,v4_convite_criado_em,precisa_trocar_senha) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true,false,'[]'::jsonb,$9::jsonb,NOW(),NOW(),false) RETURNING id,nome,email",[nome,nomeExibicao,email,val.crm,val.uf,val.rqe,val.especialidade,PREF_CONFIG.chatCentavos/100,JSON.stringify({...PREF_CONFIG,aceitaUpgrade:false})])).rows[0];
+        row=(await db.query("INSERT INTO especialistas (nome,nome_exibicao,email,crm,uf,rqe,especialidade,valor_consulta,ativo,visivel,disponibilidade,v4_config,v4_rqe_verificado_em,v4_convite_criado_em,precisa_trocar_senha) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true,false,'[]'::jsonb,$9::jsonb,NOW(),NOW(),false) RETURNING id,nome,email",[nome,nomeExibicao,email,val.crm,val.uf,val.rqe,val.especialidade,PREF_CONFIG.chatCentavos/100,JSON.stringify({...PREF_CONFIG,contratoConfirmadoEm:new Date().toISOString()})])).rows[0];
       }else row=existing[0];
       token=gerarTokenReset();
       await db.query("UPDATE especialistas SET senha_reset_hash=$2,senha_reset_expira_em=NOW()+INTERVAL '24 hours',senha_reset_solicitado_em=NOW(),senha_reset_tentativas=0 WHERE id=$1",[row.id,hashTokenReset(token)]);
@@ -152,7 +152,7 @@ export function registrarOnboardingEspecialistaV4(app,{pool,checkAdmin,medicoBlo
         RETURNING ${PUBLIC_COLUMNS}`,
         [med.nome,med.nome_exibicao||med.nome,email,med.senha_hash,med.crm,data.uf,data.rqe,data.especialidade,
          PREF_CONFIG.chatCentavos/100,!!med.precisa_trocar_senha,med.cpf_medico||null,med.data_nascimento_medico||null,
-         JSON.stringify({...PREF_CONFIG,aceitaUpgrade:false}),data.id])).rows[0];
+         JSON.stringify({...PREF_CONFIG,contratoConfirmadoEm:new Date().toISOString()}),data.id])).rows[0];
       await client.query(`UPDATE medicos SET ativo=false,status_online=false,status=$2 WHERE id=$1`,[data.id,SOURCE_STATUS]);
       await client.query('COMMIT'); inTransaction=false;
       return res.json({ok:true,especialista:esp,ja_vinculado:false});
