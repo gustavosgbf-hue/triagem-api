@@ -32,7 +32,6 @@ import { parsePilotFlowResponse } from "./julie-native-flow.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
-import { createJulieMemedRenewal } from "./julie-memed-renewal.js";
 import cors from "cors";
 import { google } from "googleapis";
 import { createGoogleAdsReportingTokenProvider, googleAdsReportingConfig } from "./google-ads-reporting-auth.js";
@@ -15568,25 +15567,6 @@ const julieTemplateDispatcher = createJulieTemplateDispatcher(pool, {
   accountId: process.env.JULIE_WABA_ID
 });
 julieTemplateDispatcher.start();
-// Piloto OFF por padrão. O link deve vir de evento confiável após assinatura Memed.
-const julieMemedRenewal = createJulieMemedRenewal(pool, {
-  enabled: process.env.JULIE_MEMED_RENEWAL_ENABLED === "true" && process.env.JULIE_MEMED_SIGNATURE_VERIFIED === "true",
-  send: julieSendText
-});
-julieMemedRenewal.start();
-app.post("/api/admin/julie/memed-renovacao", checkAdmin, express.json({ limit: "8kb" }), async (req, res) => {
-  try {
-    // Admin verification alone is insufficient to attest a signed prescription.
-    // This staging route records a candidate only; outbound remains separately gated.
-    const result = await julieMemedRenewal.register({
-      atendimentoId: req.body?.atendimentoId, shareUrl: req.body?.shareUrl
-    });
-    return res.status(result.registered ? 201 : 409).json({ ok: result.registered, reason: result.reason || null });
-  } catch (error) {
-    console.warn("[JULIE_MEMED] Register failed", error?.code || error?.name);
-    return res.status(503).json({ ok: false, error: "Não foi possível registrar a entrega." });
-  }
-});
 app.get("/api/admin/julie/postcare", checkAdmin, async (_req, res) => {
   try {
     res.json({
