@@ -100,7 +100,9 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
       for(const s of range)if(!await conflito(pool,'especialistas',m.id,s))disponiveis.push(s);
     }
     const {rows}=await pool.query("SELECT s.id,s.preferencia,s.created_at FROM solicitacoes_especialistas s WHERE s.especialidade=$1 AND (s.especialista_id IS NULL OR s.especialista_id=$2) AND s.modalidade='chat' AND s.status<>'encerrada' AND NOT EXISTS (SELECT 1 FROM agendamentos_especialistas a WHERE a.v4_solicitacao_id=s.id AND a.status NOT IN ('cancelado','cancelada') AND (a.v4_oferta_expira_em>NOW() OR a.v4_oferta_meio IS NOT NULL OR a.pagamento_status='confirmado')) ORDER BY s.created_at LIMIT 100",[especialidadeOfertaV4(m.especialidade),m.id]);
-    res.json({ok:true,solicitacoes:rows,slots:disponiveis,valor_centavos:preco(config(m),'chat')});
+    // Offers this doctor made that are still waiting for payment (real state, for the "aguardando pagamento" row).
+    const {rows:ofertas}=await pool.query("SELECT v4_solicitacao_id AS solicitacao_id, horario_agendado AS horario, v4_oferta_expira_em AS expira_em FROM agendamentos_especialistas WHERE especialista_id=$1 AND v4_solicitacao_id IS NOT NULL AND pagamento_status<>'confirmado' AND status NOT IN ('cancelado','cancelada') AND v4_oferta_expira_em>NOW() ORDER BY v4_oferta_expira_em LIMIT 50",[m.id]).catch(()=>({rows:[]}));
+    res.json({ok:true,solicitacoes:rows,ofertas,slots:disponiveis,valor_centavos:preco(config(m),'chat')});
   }));
   app.post('/api/especialista/v4/solicitacoes/:id/aceitar',noStore,authEspecialista,wrap(async(req,res)=>{
     const id=req.params.id, horario=new Date(req.body?.horario);
