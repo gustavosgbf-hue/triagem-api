@@ -6,7 +6,7 @@ test("public menu uses genuine WhatsApp buttons and contains no test message or 
  const r=publicJulieReply("Oi");
  assert.equal(r.kind,"menu");
  assert.equal(r.interactive.type,"button");
- assert.deepEqual(r.interactive.action.buttons.map(x=>x.reply.title),["Iniciar consulta","Especialistas","Renovar receita"]);
+ assert.deepEqual(r.interactive.action.buttons.map(x=>x.reply.title),["Iniciar consulta","Ver especialistas","Renovar receita"]);
  assert.doesNotMatch(JSON.stringify(r),/render|modo teste|simulado/i);
 });
 test("public services use approved-domain URL CTA and correct button routing",()=>{
@@ -177,4 +177,11 @@ test("menu live lookup picks newly published area with no manual intent rule",as
  assert.equal(row.last_specialty,'hematologia');
  await worker.handle("synthetic","preciso falar com um atendente");
  assert.equal((await worker.handle("synthetic","julie_especialistas")).reply,null);
+});
+
+test("reception answers home visits, renewal price and payment methods",()=>{
+ assert.equal(publicJulieReply("Tem consulta domiciliar?").kind,"modalities");
+ assert.match(publicJulieReply("qual valor da renovação?",false,{renewalPrice:69.90}).reply,/69,90/);
+ assert.equal(publicJulieReply("aceita cartão?").kind,"payment_options");
+ assert.equal(publicJulieReply("Tem consulta domiciliar?",true).reply,null);
 });

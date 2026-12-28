@@ -15550,7 +15550,7 @@ app.get("/api/julie/pix/qr/:token", async(req,res)=>{
 // Administrative-only summary; never disclose identity matches in a WhatsApp response.
 // Production patient access still requires the existing app/web authentication flow.
 const julieIdentityLookup = sender => resolveJulieIdentity(pool, sender);
-const juliePublicReception = createJuliePublicReception(pool, {whatsappEnabled:juliePixAllowed,lookupSpecialists: async (specialty) => {
+const juliePublicReception = createJuliePublicReception(pool, {consultPrice:VALOR_CENTAVOS/100,renewalPrice:RENOVACAO_PRECO_BASE,whatsappEnabled:juliePixAllowed,lookupSpecialists: async (specialty) => {
   const catalogo=await lookupVitrineEspecialistas();
   return specialty==='all'?catalogo:catalogo.filter(p=>p.key===specialty);
 }});
