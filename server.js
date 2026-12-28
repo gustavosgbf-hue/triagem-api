@@ -2575,6 +2575,8 @@ async function initDB() {
     await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_repasse_centavos INTEGER`).catch(()=>{});
     await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_solicitado_em TIMESTAMPTZ`).catch(()=>{});
     await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_aceito_em TIMESTAMPTZ`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_iniciado_em TIMESTAMPTZ`).catch(()=>{});
+    await pool.query(`ALTER TABLE agendamentos_especialistas ADD COLUMN IF NOT EXISTS v4_upgrade_origem TEXT`).catch(()=>{});
     await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_ag_esp_v4_order ON agendamentos_especialistas(v4_upgrade_order_id) WHERE v4_upgrade_order_id IS NOT NULL`).catch(()=>{});
 
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_efi ON agendamentos_especialistas(efi_charge_id)`).catch(()=>{});
@@ -9397,7 +9399,7 @@ app.patch('/api/admin/especialista/:id/disponibilidade', checkAdmin, async (req,
 });
 
 app.get('/api/especialista/v4/preferencias',authEspecialista,async(req,res)=>{
-  try{const {rows}=await pool.query(`SELECT v4_config FROM especialistas WHERE id=$1`,[req.especialistaId]);return res.json({ok:true,aceita_upgrade:rows[0]?.v4_config?.aceitaUpgrade===true});}
+  try{const {rows}=await pool.query(`SELECT v4_config FROM especialistas WHERE id=$1`,[req.especialistaId]);return res.json({ok:true,aceita_upgrade:rows[0]?.v4_config?.aceitaUpgrade!==false});}
   catch(e){return res.status(503).json({ok:false,error:'Preferências indisponíveis'});}
 });
 app.patch('/api/especialista/v4/preferencias',authEspecialista,async(req,res)=>{
@@ -9414,6 +9416,11 @@ const v4ConsultarAgendamento = async(id) => {
     FROM agendamentos_especialistas ae JOIN especialistas e ON e.id=ae.especialista_id
     WHERE ae.id=$1 LIMIT 1`,[id]);return rows[0]||null;
 };
+// Chat-to-video upgrade is ON by default; only an explicit false from the doctor turns it off.
+const v4AceitaUpgrade=ag=>ag?.config_medico?.aceitaUpgrade!==false;
+// The offer (automatic or suggested by the doctor) appears only after a few minutes of consultation.
+const V4_UPGRADE_MIN_MINUTOS=8;
+const v4MinutosDeConsulta=ag=>{const t=+new Date(ag?.v4_iniciado_em||0);return t?Math.floor((Date.now()-t)/60000):0};
 function v4ValidarUpgrade(ag){
   if(!ag || !ag.v4_preco_config || ag.pagamento_status!=='confirmado' || ag.modalidade!=='chat' || ag.status!=='em_andamento')return {ok:false,error:'Chat não está disponível para migração'};
   if(ag.v4_upgrade_pago_centavos>0||ag.v4_upgrade_status==='pago')return {ok:false,error:'Consulta já migrada'};
@@ -9429,9 +9436,10 @@ app.post('/api/especialista/v4/consulta/:id/upgrade/solicitar',authPaciente,asyn
     const ag=await v4ConsultarAgendamento(id);
     if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
     const v=v4ValidarUpgrade(ag);if(!v.ok)return res.status(409).json({ok:false,error:v.error});
-    if(ag.config_medico?.aceitaUpgrade!==true)return res.status(403).json({ok:false,error:'Médico não aceita migrações'});
+    if(!v4AceitaUpgrade(ag))return res.status(403).json({ok:false,error:'Médico não aceita migrações'});
     if(ag.v4_upgrade_status==='solicitado'||ag.v4_upgrade_status==='aceito')return res.json({ok:true,status:ag.v4_upgrade_status,diferenca_centavos:v.diff});
-    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status='solicitado',v4_upgrade_solicitado_em=NOW(),v4_upgrade_centavos=$2 WHERE id=$1 AND pagamento_status='confirmado' AND modalidade='chat' AND COALESCE(v4_upgrade_pago_centavos,0)=0 AND (v4_upgrade_status IS NULL OR v4_upgrade_status='recusado')`,[id,v.diff]);
+    if(ag.v4_upgrade_status)return res.status(409).json({ok:false,error:'Esta consulta segue pelo chat.'});
+    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status='solicitado',v4_upgrade_origem='paciente',v4_upgrade_solicitado_em=NOW(),v4_upgrade_centavos=$2 WHERE id=$1 AND pagamento_status='confirmado' AND modalidade='chat' AND COALESCE(v4_upgrade_pago_centavos,0)=0 AND v4_upgrade_status IS NULL`,[id,v.diff]);
     if(!rowCount)return res.status(409).json({ok:false,error:'Solicitação em processamento'});
     return res.json({ok:true,status:'solicitado',diferenca_centavos:v.diff});
   }catch(e){return res.status(503).json({ok:false,error:'Não foi possível solicitar migração'});}
@@ -9444,10 +9452,40 @@ app.post('/api/especialista/v4/consulta/:id/upgrade/responder',authEspecialista,
     const ag=await v4ConsultarAgendamento(id);
     if(!ag||Number(ag.especialista_id)!==Number(req.especialistaId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
     if(ag.v4_upgrade_status!=='solicitado')return res.status(409).json({ok:false,error:'Não há solicitação pendente'});
-    if(aceitar && ag.config_medico?.aceitaUpgrade!==true)return res.status(403).json({ok:false,error:'Ative a aceitação de migrações nas preferências'});
+    if(aceitar && !v4AceitaUpgrade(ag))return res.status(403).json({ok:false,error:'Ative a aceitação de migrações nas preferências'});
     const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status=$2, v4_upgrade_aceito_em=CASE WHEN $2='aceito' THEN NOW() ELSE NULL END WHERE id=$1 AND especialista_id=$3 AND v4_upgrade_status='solicitado'`,[id,aceitar?'aceito':'recusado',req.especialistaId]);
     if(!rowCount)return res.status(409).json({ok:false,error:'Solicitação já respondida'});
     return res.json({ok:true,status:aceitar?'aceito':'recusado'});
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível responder'});}
+});
+// Doctor suggests video once per consultation; the patient decides. Accepting counts as the doctor's consent.
+app.post('/api/especialista/v4/consulta/:id/upgrade/sugerir',authEspecialista,async(req,res)=>{
+  if(!v4UpgradeLiberado())return res.status(403).json({ok:false,error:'Migração em homologação'});
+  const id=parseIdAgendamento(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
+  try{
+    const ag=await v4ConsultarAgendamento(id);
+    if(!ag||Number(ag.especialista_id)!==Number(req.especialistaId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    if(!v4AceitaUpgrade(ag))return res.status(403).json({ok:false,error:'Ative a mudança para vídeo nos ajustes.'});
+    const v=v4ValidarUpgrade(ag);if(!v.ok)return res.status(409).json({ok:false,error:v.error});
+    if(ag.v4_upgrade_status)return res.status(409).json({ok:false,error:'A mudança para vídeo já foi conversada nesta consulta.'});
+    if(v4MinutosDeConsulta(ag)<V4_UPGRADE_MIN_MINUTOS)return res.status(409).json({ok:false,error:'Disponível depois de alguns minutos de consulta.'});
+    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status='sugerido',v4_upgrade_origem='medico',v4_upgrade_solicitado_em=NOW(),v4_upgrade_centavos=$2 WHERE id=$1 AND especialista_id=$3 AND v4_upgrade_status IS NULL AND modalidade='chat' AND COALESCE(v4_upgrade_pago_centavos,0)=0`,[id,v.diff,req.especialistaId]);
+    if(!rowCount)return res.status(409).json({ok:false,error:'A mudança para vídeo já foi conversada nesta consulta.'});
+    return res.json({ok:true,status:'sugerido',diferenca_centavos:v.diff});
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível sugerir vídeo'});}
+});
+app.post('/api/especialista/v4/consulta/:id/upgrade/sugestao',authPaciente,async(req,res)=>{
+  if(!v4UpgradeLiberado())return res.status(403).json({ok:false,error:'Migração em homologação'});
+  const id=parseIdAgendamento(req.params.id),aceitar=req.body?.aceitar;
+  if(!id||typeof aceitar!=='boolean')return res.status(400).json({ok:false,error:'Resposta inválida'});
+  try{
+    const ag=await v4ConsultarAgendamento(id);
+    if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    if(ag.v4_upgrade_status!=='sugerido')return res.status(409).json({ok:false,error:'Não há sugestão pendente'});
+    if(aceitar){const v=v4ValidarUpgrade(ag);if(!v.ok)return res.status(409).json({ok:false,error:v.error});}
+    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_status=$2, v4_upgrade_aceito_em=CASE WHEN $2='aceito' THEN NOW() ELSE NULL END WHERE id=$1 AND paciente_id=$3 AND v4_upgrade_status='sugerido'`,[id,aceitar?'aceito':'recusado_paciente',req.pacienteId]);
+    if(!rowCount)return res.status(409).json({ok:false,error:'Sugestão já respondida'});
+    return res.json({ok:true,status:aceitar?'aceito':'recusado_paciente'});
   }catch(e){return res.status(503).json({ok:false,error:'Não foi possível responder'});}
 });
 // Only the original patient may create a complementary PIX; amount is always computed server-side.
@@ -9510,7 +9548,16 @@ app.get('/api/especialista/v4/consulta/:id/upgrade/medico',authEspecialista,asyn
     const ag=await v4ConsultarAgendamento(id);
     if(!ag||Number(ag.especialista_id)!==Number(req.especialistaId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
     res.set('Cache-Control','no-store');
-    return res.json({ok:true,status:ag.v4_upgrade_status||'nenhum',diferenca_centavos:ag.v4_upgrade_centavos||0,video_liberado:v4VideoLiberado()&&ag.modalidade==='video'&&ag.pagamento_status==='confirmado',modalidade:ag.modalidade});
+    const vu=v4ValidarUpgrade(ag),aceita=v4AceitaUpgrade(ag),min=v4MinutosDeConsulta(ag);
+    const diff=ag.v4_upgrade_centavos||(vu.ok?vu.diff:0);
+    const repAtual=Number(ag.v4_repasse_centavos)||(vu.ok?calcularRepasse({totalPagoCentavos:v4TotalPago(ag),repassePercentual:vu.cfg.repassePercentual}):0);
+    const repVideo=vu.ok?calcularRepasse({totalPagoCentavos:v4TotalPago(ag)+vu.diff,repassePercentual:vu.cfg.repassePercentual}):repAtual;
+    const {rows:outros}=await pool.query(`SELECT count(*)::int n FROM agendamentos_especialistas WHERE especialista_id=$1 AND status='em_andamento' AND id<>$2`,[ag.especialista_id,id]);
+    return res.json({ok:true,status:ag.v4_upgrade_status||'nenhum',origem:ag.v4_upgrade_origem||null,diferenca_centavos:diff,
+      repasse_atual_centavos:repAtual,repasse_video_centavos:repVideo,outros_chats:outros[0]?.n||0,aceita_upgrade:aceita,
+      pode_sugerir:v4UpgradeLiberado()&&aceita&&vu.ok&&!ag.v4_upgrade_status&&min>=V4_UPGRADE_MIN_MINUTOS,
+      sugerir_em_minutos:vu.ok&&aceita&&!ag.v4_upgrade_status?Math.max(0,V4_UPGRADE_MIN_MINUTOS-min):null,
+      video_liberado:v4VideoLiberado()&&ag.modalidade==='video'&&ag.pagamento_status==='confirmado',modalidade:ag.modalidade});
   }catch(e){return res.status(503).json({ok:false,error:'Não foi possível consultar a migração'});}
 });
 app.get('/api/especialista/v4/consulta/:id/upgrade/status',authPaciente,async(req,res)=>{
@@ -9520,8 +9567,8 @@ app.get('/api/especialista/v4/consulta/:id/upgrade/status',authPaciente,async(re
     if(v4UpgradeLiberado()&&ag.v4_upgrade_status==='aceito'&&ag.v4_upgrade_order_id&&!String(ag.v4_upgrade_order_id).startsWith('CLAIM-'))await v4ConfirmarUpgradePagBank(ag.v4_upgrade_order_id);
     const atual=await v4ConsultarAgendamento(id);
     // Upgrade option is visible only when the doctor enabled it; otherwise the patient never sees it.
-    const vu=v4ValidarUpgrade(atual);const podeUpgrade=v4UpgradeLiberado()&&atual.config_medico?.aceitaUpgrade===true&&vu.ok;
-    res.set('Cache-Control','no-store');return res.json({ok:true,status:atual.v4_upgrade_status||'nenhum',modalidade:atual.modalidade,video_liberado:v4VideoLiberado()&&atual.modalidade==='video'&&(atual.pagamento_status==='confirmado'),upgrade_disponivel:podeUpgrade,diferenca_centavos:podeUpgrade?vu.diff:0});
+    const vu=v4ValidarUpgrade(atual);const podeUpgrade=v4UpgradeLiberado()&&v4AceitaUpgrade(atual)&&vu.ok;
+    res.set('Cache-Control','no-store');return res.json({ok:true,status:atual.v4_upgrade_status||'nenhum',modalidade:atual.modalidade,video_liberado:v4VideoLiberado()&&atual.modalidade==='video'&&(atual.pagamento_status==='confirmado'),upgrade_disponivel:podeUpgrade,diferenca_centavos:podeUpgrade?vu.diff:(atual.v4_upgrade_centavos||0),origem:atual.v4_upgrade_origem||null,oferta_automatica:podeUpgrade&&!atual.v4_upgrade_status&&v4MinutosDeConsulta(atual)>=V4_UPGRADE_MIN_MINUTOS,medico:atual.especialista_nome||null});
   }catch(e){return res.status(503).json({ok:false,error:'Não foi possível consultar o status'});}
 });
 
@@ -13864,7 +13911,7 @@ app.put('/api/especialista/consulta/:id/iniciar', authEspecialista, async (req, 
       return res.status(400).json({ ok: false, error: 'Consulta cancelada não pode ser iniciada' });
     if(consulta.v4_solicitacao_id&&!chatOfertaLiberado(consulta))return res.status(409).json({ok:false,error:'Consulta disponível no horário agendado.'});
     await pool.query(
-      `UPDATE agendamentos_especialistas SET status = 'em_andamento'
+      `UPDATE agendamentos_especialistas SET status = 'em_andamento', v4_iniciado_em = COALESCE(v4_iniciado_em, NOW())
         WHERE id = $1 AND status NOT IN ('em_andamento','encerrada','cancelada')`,
       [id]
     );
