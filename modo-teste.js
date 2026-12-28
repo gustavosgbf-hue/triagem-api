@@ -13,6 +13,9 @@
 //  - Lado paciente: somente quem tem a chave aleatória do atendimento fictício.
 //  - Memed: apenas ambiente de homologação, com prescritor fictício (sem CPF real).
 //  - Nenhum e-mail, SMS, WhatsApp, push, cobrança, Sheets ou Google Ads é acionado.
+import multer from "multer";
+import { randomUUID } from "node:crypto";
+import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import express from "express";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
@@ -415,6 +418,41 @@ export function criarModoTeste({
     const json = express.json({ limit: "1mb" });
     const corpo = (campo) => (req) => req.body?.[campo];
     const corpoId = (req) => req.body?.atendimentoId ?? req.body?.filaId;
+
+    // Anexos do Ambiente de Testes (paciente ou médico fictício). Rota própria, para não
+    // consumir o corpo multipart antes da rota real /api/chat/upload.
+    const anexoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+    let r2 = null;
+    const clienteR2 = () => (r2 ||= new S3Client({ region: "auto", endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      credentials: { accessKeyId: process.env.R2_ACCESS_KEY_ID, secretAccessKey: process.env.R2_SECRET_ACCESS_KEY } }));
+    app.post("/api/admin/modo-teste/anexo/:id", (req, res, next) => { cors(req, res); next(); }, (req, res, next) => anexoUpload.single("arquivo")(req, res, (e) => {
+      if (e) return res.status(400).json({ ok: false, error: e.code === "LIMIT_FILE_SIZE" ? "Arquivo acima de 10 MB." : "Arquivo inválido." });
+      next();
+    }), async (req, res) => {
+      try {
+        let idInterno = 0; try { idInterno = idInternoTeste(req.params.id); } catch { idInterno = 0; }
+        if (!idInterno) return naoEncontrado(res);
+        const row = await carregar(idInterno);
+        if (!row) return naoEncontrado(res);
+        const { papel } = await papelNoAtendimento(req, row);
+        if (!papel) return negado(res);
+        if (papel === "paciente" && row.status !== "assumido") return res.status(403).json({ ok: false, error: "O envio de arquivos abre quando o médico iniciar a consulta." });
+        const f = req.file;
+        if (!f) return res.status(400).json({ ok: false, error: "Nenhum arquivo enviado." });
+        const imagem = /^image\/(jpeg|png|webp|heic|heif)$/.test(f.mimetype), pdf = f.mimetype === "application/pdf";
+        if (!imagem && !pdf) return res.status(400).json({ ok: false, error: "Envie uma foto ou um PDF." });
+        if (!process.env.R2_BUCKET_NAME || !process.env.R2_PUBLIC_URL) return res.status(503).json({ ok: false, error: "Envio de arquivos indisponível." });
+        const ext = pdf ? "pdf" : (f.mimetype.split("/")[1] || "jpg").replace("jpeg", "jpg");
+        const key = `modo-teste/${randomUUID()}.${ext}`;
+        await clienteR2().send(new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key, Body: f.buffer, ContentType: f.mimetype }));
+        const nome = String(f.originalname || "").replace(/[\r\n\t<>]/g, " ").slice(0, 120) || ("arquivo." + ext);
+        const m = await inserirMensagem(idInterno, papel, "", { arquivo_url: `${process.env.R2_PUBLIC_URL}/${key}`, arquivo_tipo: pdf ? "pdf" : "imagem", arquivo_nome: nome });
+        return res.json({ ok: true, mensagem: formatarMensagem(m) });
+      } catch (e) {
+        console.error("[MODO-TESTE] anexo:", e.message);
+        return res.status(502).json({ ok: false, error: "Não foi possível enviar o arquivo." });
+      }
+    });
 
     // Pré-flight das rotas novas.
     app.options("/api/admin/modo-teste/*", (req, res) => {
