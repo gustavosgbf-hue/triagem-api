@@ -99,7 +99,7 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
       // Compatibility for isolated fixtures; the production path is one batch query.
       for(const s of range)if(!await conflito(pool,'especialistas',m.id,s))disponiveis.push(s);
     }
-    const {rows}=await pool.query("SELECT s.id,s.preferencia,s.created_at FROM solicitacoes_especialistas s WHERE s.especialidade=$1 AND (s.especialista_id IS NULL OR s.especialista_id=$2) AND s.modalidade='chat' AND s.status<>'encerrada' AND NOT EXISTS (SELECT 1 FROM agendamentos_especialistas a WHERE a.v4_solicitacao_id=s.id AND a.status NOT IN ('cancelado','cancelada') AND (a.v4_oferta_expira_em>NOW() OR a.v4_oferta_meio IS NOT NULL OR a.pagamento_status='confirmado')) ORDER BY s.created_at LIMIT 100",[especialidadeOfertaV4(m.especialidade),m.id]);
+    const {rows}=await pool.query("SELECT s.id,s.preferencia,s.created_at FROM solicitacoes_especialistas s WHERE s.especialidade=$1 AND (s.especialista_id IS NULL OR s.especialista_id=$2) AND s.modalidade='chat' AND s.status<>'encerrada' AND NOT COALESCE((to_jsonb(s)->>'imediato')::boolean,false) AND NOT EXISTS (SELECT 1 FROM agendamentos_especialistas a WHERE a.v4_solicitacao_id=s.id AND a.status NOT IN ('cancelado','cancelada') AND (a.v4_oferta_expira_em>NOW() OR a.v4_oferta_meio IS NOT NULL OR a.pagamento_status='confirmado')) ORDER BY s.created_at LIMIT 100",[especialidadeOfertaV4(m.especialidade),m.id]);
     // Offers this doctor made that are still waiting for payment (real state, for the "aguardando pagamento" row).
     const {rows:ofertas}=await pool.query("SELECT v4_solicitacao_id AS solicitacao_id, horario_agendado AS horario, v4_oferta_expira_em AS expira_em FROM agendamentos_especialistas WHERE especialista_id=$1 AND v4_solicitacao_id IS NOT NULL AND pagamento_status<>'confirmado' AND status NOT IN ('cancelado','cancelada') AND v4_oferta_expira_em>NOW() ORDER BY v4_oferta_expira_em LIMIT 50",[m.id]).catch(()=>({rows:[]}));
     res.json({ok:true,solicitacoes:rows,ofertas,slots:disponiveis,valor_centavos:preco(config(m),'chat')});
@@ -112,9 +112,9 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     const resv=await reservarSlotAtomico('especialistas',m.id,horario.toISOString(),async db=>{
       const current=await medico(db,m.id,true);
       if(!slots(current).some(s=>+new Date(s)===+horario))throw fail(409,'Horário fora da sua disponibilidade.');
-      const sr=await db.query("SELECT id,nome,contato,especialidade,modalidade,status,especialista_id FROM solicitacoes_especialistas WHERE id=$1 FOR UPDATE",[id]);
+      const sr=await db.query("SELECT id,nome,contato,especialidade,modalidade,status,especialista_id,COALESCE((to_jsonb(solicitacoes_especialistas)->>'imediato')::boolean,false) AS imediato FROM solicitacoes_especialistas WHERE id=$1 FOR UPDATE",[id]);
       const s=sr.rows[0];
-      if(!s||(s.especialista_id!=null&&(Number(s.especialista_id)!==Number(current.id)||current.visivel!==true))||s.status==='encerrada'||s.modalidade!=='chat'||s.especialidade!==especialidadeOfertaV4(current.especialidade))throw fail(404,'Solicitação indisponível.');
+      if(!s||s.imediato||(s.especialista_id!=null&&(Number(s.especialista_id)!==Number(current.id)||current.visivel!==true))||s.status==='encerrada'||s.modalidade!=='chat'||s.especialidade!==especialidadeOfertaV4(current.especialidade))throw fail(404,'Solicitação indisponível.');
       await db.query("UPDATE agendamentos_especialistas SET status='cancelado' WHERE v4_solicitacao_id=$1 AND pagamento_status='pendente' AND v4_oferta_meio IS NULL AND v4_oferta_expira_em<=NOW() AND status NOT IN ('cancelado','cancelada')",[id]);
       const prev=await db.query("SELECT id FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1 AND status NOT IN ('cancelado','cancelada')",[id]);
       if(prev.rowCount)throw fail(409,'Outro horário já foi oferecido para esta solicitação.');
@@ -147,7 +147,7 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     }
     const atual=await read(pool,req.body.token);
     const estado=estadoOferta(atual,now());
-    res.json({ok:true,estado,profissional:atual.especialista_nome,horario:atual.horario_agendado,valor_centavos:price(atual),metodos_disponiveis:['pix','cartao'].filter(m=>gateway.ready(m)),expira_em:atual.v4_oferta_expira_em,metodo:atual.v4_oferta_meio||null,codigo:estado==='aguardando_pagamento'?atual.v4_oferta_checkout_codigo:null});
+    res.json({ok:true,estado,tipo:atual.v4_tipo==='imediato'?'imediato':'agendado',modalidade:atual.modalidade,profissional:atual.especialista_nome,horario:atual.horario_agendado,valor_centavos:price(atual),metodos_disponiveis:['pix','cartao'].filter(m=>gateway.ready(m)),expira_em:atual.v4_oferta_expira_em,metodo:atual.v4_oferta_meio||null,codigo:estado==='aguardando_pagamento'?atual.v4_oferta_checkout_codigo:null});
   }));
   app.post('/api/especialistas/v4/oferta/checkout',noStore,limit,wrap(async(req,res)=>{
     const {token,metodo}=req.body||{},email=String(req.body?.email||'').trim().toLowerCase(),cpf=String(req.body?.cpf||'').replace(/\D/g,'');
@@ -165,13 +165,15 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
         if(+new Date(b.v4_oferta_checkout_ate)<=now())throw fail(409,'Prazo de pagamento encerrado. Aguarde a conferência.');
         return b;
       }
-      if(+new Date(b.v4_oferta_expira_em)<=now()||+new Date(b.horario_agendado)<now()+35*MIN)throw fail(409,'Horário expirado. Solicite outro.');
-      if(await conflito(db,'especialistas',b.especialista_id,new Date(b.horario_agendado).toISOString(),b.id))throw fail(409,'Este horário ficou indisponível.');
+      const imediato=b.v4_tipo==='imediato';
+      // No imediato o horário é agora e a reserva já foi feita sob lock no aceite do médico.
+      if(+new Date(b.v4_oferta_expira_em)<=now()||(!imediato&&+new Date(b.horario_agendado)<now()+35*MIN))throw fail(409,'Horário expirado. Solicite outro.');
+      if(!imediato&&await conflito(db,'especialistas',b.especialista_id,new Date(b.horario_agendado).toISOString(),b.id))throw fail(409,'Este horário ficou indisponível.');
       // Do not mutate an existing patient's profile; invite is delivered to the e-mail after payment.
       await db.query("INSERT INTO pacientes(nome,email,senha_hash,cpf,tel) VALUES ($1,$2,'__GUEST__',$3,$4) ON CONFLICT(email) DO NOTHING",[b.paciente_nome,email,cpf,b.paciente_tel||'']);
       const pac=await db.query("SELECT id FROM pacientes WHERE email=$1",[email]);
       if(!pac.rows[0])throw fail(409,'Não foi possível vincular sua conta.');
-      const ate=new Date(now()+(metodo==='cartao'?32:15)*MIN);
+      const ate=new Date(now()+(metodo==='cartao'?32:(b.v4_tipo==='imediato'?10:15))*MIN);
       const {rows}=await db.query("UPDATE agendamentos_especialistas SET paciente_id=$2,paciente_email=$3,paciente_cpf=$4,v4_oferta_meio=$5,v4_oferta_checkout_ate=$6,pagamento_metodo=$5 WHERE id=$1 RETURNING *",[b.id,pac.rows[0].id,email,cpf,metodo,ate]);
       return rows[0];
     });
