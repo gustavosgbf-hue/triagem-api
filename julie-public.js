@@ -17,7 +17,7 @@ export function specialistIntent(input) {
 }
 const menuButtons = [
   ["julie_consulta","Iniciar consulta"],
-  ["julie_especialistas","Especialistas"],
+  ["julie_especialistas","Ver especialistas"],
   ["julie_renovacao","Renovar receita"]
 ];
 function buttons(reply, kind, opts) {
@@ -43,8 +43,8 @@ export function specialistReply(rows, specialty) {
     ...e,nome_exibicao:e.name||e.nome_exibicao,especialidade:e.area||e.especialidade,
     disponibilidade:e.agendavel===false?[]:(e.horarios||e.disponibilidade||[])
   }));
-  if(!profiles.length)return buttons("Não encontrei profissionais de "+title+" publicados no catálogo neste momento.\n\nPode me dizer outra especialidade que procura.","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
-  const note="\n\nDiga a especialidade que procura. Veja os perfis em "+JULIE_PUBLIC_LINKS.consultation+"\nHorários apenas mediante confirmação.";
+  if(!profiles.length)return buttons("Não encontrei profissionais de "+title+" publicados no catálogo neste momento.\n\nPode me dizer outra especialidade que procura.","specialists",[["julie_humano","Suporte humano"],["julie_menu","Menu principal"]]);
+  const note="\n\nEscolha a especialidade escrevendo seu nome, ou abra os perfis pelo site: "+JULIE_PUBLIC_LINKS.consultation+"\nHorários apenas mediante confirmação.";
   let parts=[];
   if(specialty==="all"){
     const groups=new Map();
@@ -56,14 +56,14 @@ export function specialistReply(rows, specialty) {
     // Whole lines only; never cut names or imply all doctors are available now.
     const shown=[];for(const p of parts){if((prefix+[...shown,p].join("\n\n")+note).length>1024)break;shown.push(p);}
     const final=prefix+shown.join("\n\n")+note;
-    return buttons(final,"specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
+    return link(final,"specialists","Ver perfis",JULIE_PUBLIC_LINKS.consultation);
   }
   const sorted=[...profiles].sort((a,b)=>(a.disponibilidade?.[0]||"z").localeCompare(b.disponibilidade?.[0]||"z"));
   parts=sorted.map(e=>{
     const times=e.disponibilidade.filter(x=>Number.isFinite(new Date(x).getTime())&&new Date(x).getTime()>Date.now()).slice(0,3);
     const priceLines=e.prices?[
       e.prices.chat?"Chat: "+e.prices.chat:"",
-      e.prices.video?"Vídeo: "+e.prices.video:""
+      e.modalidades?.some(m=>m.id==="video" && m.agendavel===true) && e.prices.video?"Vídeo: "+e.prices.video:""
     ].filter(Boolean).join(" · "):Number(e.valor_consulta)>0?"Consulta: "+money.format(Number(e.valor_consulta)):"";
     return [
       "*"+e.nome_exibicao+"* · "+(e.specialty||e.especialidade),
@@ -79,7 +79,7 @@ export function specialistReply(rows, specialty) {
     if((prefix+[...shown,part].join("\n\n")+note).length>1024)break;
     shown.push(part);
   }
-  return buttons(prefix+shown.join("\n\n")+note,"specialists",[["julie_humano","Falar com equipe"],["julie_menu","Menu principal"]]);
+  return link(prefix+shown.join("\n\n")+note,"specialists","Ver perfis",JULIE_PUBLIC_LINKS.consultation);
 }
 function reconhecerAreaPublicada(text,rows){
  const t=normalize(text).replace(/[^a-z0-9]+/g," ").trim();
@@ -90,7 +90,7 @@ function reconhecerAreaPublicada(text,rows){
  }
  return null;
 }
-export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false}={}) {
+export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false,consultPrice=49.90,renewalPrice=59.90}={}) {
   const t=normalize(input);
   if (!t || t.length>1500) return {kind:"unsupported",reply:null,pause:false};
   if (explicitMenu(t)) return menu(greeted);
@@ -99,6 +99,12 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
     return {kind:"urgent",pause:true,reply:"Se há risco imediato, procure um pronto-socorro ou ligue 192 (SAMU). O WhatsApp não substitui atendimento de urgência."};
   if (/^(julie_humano)$|\b(humano|atendente|falar com alguem|falar com uma pessoa|reclamacao|reclamar|suporte humano)\b/.test(t))
     return {kind:"human",pause:true,reply:"Entendi. Vou pausar minhas respostas automáticas para que você converse com a equipe por aqui. Para voltar à Julie, escreva MENU. 💚"};
+  if (/\b(domiciliar|domicilio|presencial|visita em casa|atende em casa)\b/.test(t))
+    return buttons("Atendemos exclusivamente online, sem visitas domiciliares ou consultas presenciais. Você pode consultar pelo celular ou computador. 💚","modalities",menuButtons);
+  if (/\b(preco|valor|quanto custa|quanto e)\b/.test(t) && /\b(renovacao|renovar|receita)\b/.test(t))
+    return link("A renovação digital custa "+new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(renewalPrice)+". A emissão depende de avaliação médica.","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
+  if (/\b(formas? de pagamento|aceita pix|aceita cartao|como pagar|posso pagar)\b/.test(t) && !/\b(paguei|cobrou|pendente|reembolso|estorno)\b/.test(t))
+    return buttons("Aceitamos Pix e cartão pelo site ou aplicativo. Escolha o serviço para começar.","payment_options",menuButtons);
   const buyingRenewal = /\b(renovar|renovacao|quero uma receita nova)\b/.test(t);
   const existingProblem = /\b(paguei|pagamento|cobrou|cobranca|estorno|reembolso|devolucao|atrasou|nao chegou|nao recebi|acompanhar|pendente|demora|ja solicitei|ja paguei)\b/.test(t);
   const support = existingProblem || (!buyingRenewal && /\b(meu atendimento|meu pedido|minha receita|meu atestado|preciso de ajuda com meu atendimento|julie_acompanhar)\b/.test(t));
@@ -107,13 +113,13 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
   if (/\b(falar|conversar|chamar)\b.{0,24}\b(dr|dra|doutor|doutora|medico|medica)\b/.test(t))
     return buttons("É sobre uma consulta que você já realizou ou gostaria de iniciar um novo atendimento? 💚","doctor_contact",[["julie_acompanhar","Minha consulta"],["julie_consulta","Nova consulta"],["julie_menu","Menu principal"]]);
   if (/\b(dosagem|posologia|qual remedio|qual medicamento|sintomas?|diagnostico|febre|dor de|gravidez|prescrever|tratamento|receitar)\b/.test(t))
-    return buttons("Questões clínicas devem ser avaliadas por um médico. Em caso de urgência, procure atendimento presencial. Deseja iniciar uma consulta?","medical",[["julie_consulta","Iniciar consulta"],["julie_humano","Falar com equipe"]]);
+    return buttons("Questões clínicas devem ser avaliadas por um médico. Em caso de urgência, procure atendimento presencial. Deseja iniciar uma consulta?","medical",[["julie_consulta","Iniciar consulta"],["julie_humano","Suporte humano"]]);
   if (/\b(novidades|receber mensagens|receber ofertas|quero receber|promocoes)\b/.test(t))
     return {kind:"consent_prompt",pause:false,reply:"Se deseja receber mensagens ocasionais da ConsultaJá24h sobre aplicativo e serviços, responda exatamente:\n\nAUTORIZO MENSAGENS DA CONSULTAJÁ24H SOBRE APLICATIVO E SERVIÇOS\n\nÉ opcional. Para cancelar, envie PARAR."};
   if (/^(julie_renovacao)$|\b(renovar|renovacao|receita anterior|receita controlada|receita azul|receita amarela|receita medica)\b/.test(t))
     return link("Você pode solicitar renovação de receita pelo site, anexando a receita anterior quando necessário. A renovação depende da avaliação médica. 💚","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
   if (/^(julie_especialistas)$|\b(especialista|psiquiatra|cardiologista|dermatologista|especialidades|agendamento|agendar|rqe)\b/.test(t))
-    return buttons("Vou consultar os profissionais e horários disponíveis. 💚","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
+    return buttons("Vou consultar os profissionais e horários disponíveis. 💚","specialists",[["julie_humano","Suporte humano"],["julie_menu","Voltar ao menu"]]);
   if (/\b(avaliar|avaliacao do aplicativo|avaliar app|deixar avaliacao)\b/.test(t))
     return link("Obrigada por compartilhar sua experiência! Sua avaliação ajuda a melhorar nosso aplicativo. 💚","review","Avaliar aplicativo",JULIE_PUBLIC_LINKS.review);
   if (/^(julie_app)$|\b(iphone|ios|android|baixar|instalar|aplicativo|app|play store|app store)\b/.test(t))
@@ -123,7 +129,7 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
   if (/^(julie_whatsapp|continuar por aqui)$|\b(tudo pelo whatsapp|pix aqui|consulta aqui)\b/.test(t))
     return buttons("Posso orientar você por aqui, mas o pagamento e a consulta médica ainda precisam começar pelo aplicativo ou pelo site. Não vou gerar Pix neste chat antes de termos o fluxo completo e seguro.","whatsapp_not_ready",[["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
   if (/^(julie_consulta)$|\b(preco|valor|quanto custa|consulta|consultar|medico online|atendimento online|pix|cartao|comecar)\b/.test(t))
-    return buttons("A consulta clínica online custa R$ 49,90, sem mensalidade. 💚\n\nComo prefere começar?","consultation",whatsappEnabled ? [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_whatsapp","Continuar aqui"]] : [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
+    return buttons("A consulta clínica online custa "+new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(consultPrice)+", sem mensalidade. 💚\n\nComo prefere começar?","consultation",whatsappEnabled ? [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_whatsapp","Continuar aqui"]] : [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
   // An already greeted contact should never receive a generic menu for an unknown reply.
   return greeted ? {kind:"unrecognized",reply:null,pause:false} : menu(false);
 }
@@ -142,7 +148,7 @@ export function julieManualEchoes(change, senderId, normalizePhone, now=Date.now
     return [{recipient,at}];
   });
 }
-export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnabled=false} = {}) {
+export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnabled=false,consultPrice=49.90,renewalPrice=59.90} = {}) {
   let schema;
   const ensure = () => {
     if (!schema) schema = pool.query(`CREATE TABLE IF NOT EXISTS julie_public_reception (
@@ -170,7 +176,7 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
     // Never release an explicit/manual human handoff on a timer.
     const idle=!row.paused && Number.isFinite(lastActivity) && Date.now()-lastActivity>=JULIE_RECEPTION_IDLE_MS;
     const currentSpecialty=idle ? null : row.last_specialty;
-    let response = publicJulieReply(text, row.paused, {greeted:row.greeted && !idle,whatsappEnabled:enabledHere});
+    let response = publicJulieReply(text, row.paused, {greeted:row.greeted && !idle,whatsappEnabled:enabledHere,consultPrice,renewalPrice});
     const said = normalize(text);
     const explicit = specialistIntent(text);
     const followup = currentSpecialty && /\b(agora|hoje|amanha|proximo|proximos|horario|horarios|tem vaga|quanto custa|preco|valor|rqe|crm|medico|medica)\b/.test(said);
@@ -187,7 +193,7 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
       }catch{/* Unknown message remains silent on lookup failure. */}
     }
     if (lookupSpecialists && specialty && ["specialists","menu","consultation","unrecognized"].includes(response.kind)) {
-      try { response = specialistReply(found||await lookupSpecialists(specialty), specialty); } catch { response = buttons("Não consegui consultar a agenda agora. Você pode tentar novamente ou falar com a equipe.","specialists_unavailable",[["julie_especialistas","Tentar novamente"],["julie_humano","Falar com equipe"]]); }
+      try { response = specialistReply(found||await lookupSpecialists(specialty), specialty); } catch { response = buttons("Não consegui consultar a agenda agora. Você pode tentar novamente ou falar com a equipe.","specialists_unavailable",[["julie_especialistas","Tentar novamente"],["julie_humano","Suporte humano"]]); }
     }
     // Hard quota per number. It also avoids loops with accidental inbound echoes.
     const previousWindow = new Date(row.window_started_at).getTime();
