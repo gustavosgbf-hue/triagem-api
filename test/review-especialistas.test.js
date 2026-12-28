@@ -23,7 +23,7 @@ test('dedicated video routes reject non-Review even with correct test key',async
  const oldFlag=process.env.ESPECIALISTAS_REVIEW_ENABLED,oldSecret=process.env.JWT_SECRET,oldId=process.env.APP_REVIEW_PATIENT_ID;
  process.env.ESPECIALISTAS_REVIEW_ENABLED='1';process.env.JWT_SECRET=secret;process.env.APP_REVIEW_PATIENT_ID='42';
  const row={id:3,nome:'Fictício',chave:'fake-key',admin_medico_id:9};
- const poolFn=()=>({query:async(sql,[id])=>({rows:sql.includes('FROM pacientes')?([42,7].includes(id)?[{...account,id}]:[]):id===3?[row]:[]})});
+ const poolFn=()=>({query:async(sql,params=[])=>{if(/modo_teste_video_convites/.test(sql))return {rows:[]};const [id]=params;return ({rows:sql.includes('FROM pacientes')?([42,7].includes(id)?[{...account,id}]:[]):id===3?[row]:[]})}});
  const app=express();
  criarRotasVideoTeste({poolFn,daily:{configurado:false},modoTeste:{adminDaRequisicao:async()=>null}}).instalar(app);
  const srv=app.listen(0);await new Promise(r=>srv.once('listening',r));

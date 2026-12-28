@@ -14,13 +14,26 @@ const getPool = () => (pool ||= new Pool({ connectionString: process.env.DATABAS
 export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyCliente(), modoTeste = null, log = console } = {}) {
   const mt = () => (modoTeste ||= criarModoTeste({ pool: poolFn() }));
   const janela = new Map();
-  // Estado do convite de vídeo por atendimento fictício (só Ambiente de Testes; some no restart).
-  const convites = new Map();
+  // Estado do convite de vídeo no banco: o servidor roda em mais de uma instância,
+  // então memória local fazia o convite do médico não chegar ao paciente.
   const CONVITE_MS = 60_000;
-  function estadoDe(id) {
-    const c = convites.get(id) || { status: "inativo", seq: 0 };
-    if (c.status === "chamando" && Date.now() > c.expira) { c.status = "sem_resposta"; convites.set(id, c); }
+  let tabela = null;
+  const garantirTabela = () => (tabela ||= poolFn().query(`CREATE TABLE IF NOT EXISTS modo_teste_video_convites (
+      atendimento_id BIGINT PRIMARY KEY, status TEXT NOT NULL, seq INT NOT NULL DEFAULT 0,
+      expira TIMESTAMPTZ, atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW())`).catch((e) => { tabela = null; throw e; }));
+  async function estadoDe(id) {
+    await garantirTabela();
+    const { rows } = await poolFn().query(`SELECT status, seq, expira FROM modo_teste_video_convites WHERE atendimento_id=$1`, [id]);
+    const r = rows[0];
+    const c = r ? { status: r.status, seq: Number(r.seq), expira: r.expira ? new Date(r.expira).getTime() : null } : { status: "inativo", seq: 0, expira: null };
+    if (c.status === "chamando" && c.expira && Date.now() > c.expira) { c.status = "sem_resposta"; await salvar(id, c); }
     return c;
+  }
+  async function salvar(id, c) {
+    await garantirTabela();
+    await poolFn().query(`INSERT INTO modo_teste_video_convites (atendimento_id, status, seq, expira, atualizado_em)
+      VALUES ($1,$2,$3,$4,NOW()) ON CONFLICT (atendimento_id) DO UPDATE SET status=EXCLUDED.status, seq=EXCLUDED.seq, expira=EXCLUDED.expira, atualizado_em=NOW()`,
+      [id, c.status, c.seq, c.expira ? new Date(c.expira) : null]);
   }
   async function msgChat(idInterno, autor, txt) {
     try { await poolFn().query(`INSERT INTO modo_teste_mensagens (atendimento_id, autor, texto) VALUES ($1,$2,$3)`, [idInterno, autor, txt]); }
@@ -95,7 +108,7 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
         if (!q) return res.status(401).json({ ok: false, error: "Acesso restrito ao Ambiente de Testes." });
         if (!daily.configurado) return res.status(503).json({ ok: false, error: "Vídeo ainda não configurado no servidor." });
         // Paciente só entra depois de aceitar o convite do médico (ou para reconectar numa chamada ativa).
-        if (q.papel === "paciente" && estadoDe(row.id).status !== "em_chamada") return res.status(409).json({ ok: false, code: "SEM_CONVITE", error: "Aguarde o convite de vídeo do médico." });
+        if (q.papel === "paciente" && (await estadoDe(row.id)).status !== "em_chamada") return res.status(409).json({ ok: false, code: "SEM_CONVITE", error: "Aguarde o convite de vídeo do médico." });
         const t = await tokenPara(row, q);
         log.log(`[VIDEO-TESTE] ${q.papel} entrou na sala cj24-teste-${row.id}`);
         return res.json({ ok: true, papel: q.papel, ...t, nome_atendimento: row.nome });
@@ -109,7 +122,7 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
         if (!row) return res.status(404).json({ ok: false, error: "Atendimento de teste não encontrado" });
         const q = await quem(req, row);
         if (!q) return res.status(401).json({ ok: false, error: "Acesso restrito ao Ambiente de Testes." });
-        const c = estadoDe(row.id);
+        const c = await estadoDe(row.id);
         return res.json({ ok: true, papel: q.papel, status: c.status, seq: c.seq, expira: c.expira || null, medico: row.medico_nome || null });
       } catch (e) { log.error("[VIDEO-TESTE] estado:", e.message); return res.status(502).json({ ok: false, error: "Falha ao consultar o estado." }); }
     });
@@ -123,9 +136,9 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
         const q = await quem(req, row);
         if (!q || q.papel !== "medico") return res.status(401).json({ ok: false, error: "Só o médico inicia a videochamada." });
         if (!daily.configurado) return res.status(503).json({ ok: false, error: "Vídeo ainda não configurado no servidor." });
-        const atual = estadoDe(row.id);
+        const atual = await estadoDe(row.id);
         const c = { status: "chamando", seq: atual.seq + 1, expira: Date.now() + CONVITE_MS };
-        convites.set(row.id, c);
+        await salvar(row.id, c);
         const t = await tokenPara(row, q);
         await msgChat(row.id, "medico", "📹 Videochamada solicitada pelo médico. Toque em Aceitar para entrar.");
         return res.json({ ok: true, status: c.status, seq: c.seq, expira: c.expira, ...t });
@@ -140,14 +153,14 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
         if (!row) return res.status(404).json({ ok: false, error: "Atendimento de teste não encontrado" });
         const q = await quem(req, row);
         if (!q || q.papel !== "paciente") return res.status(401).json({ ok: false, error: "Acesso restrito ao Ambiente de Testes." });
-        const c = estadoDe(row.id);
+        const c = await estadoDe(row.id);
         if (c.status !== "chamando") return res.status(409).json({ ok: false, status: c.status, error: "Não há convite de vídeo pendente." });
         if (req.body?.aceitar !== true) {
-          c.status = "recusado"; convites.set(row.id, c);
+          c.status = "recusado"; await salvar(row.id, c);
           await msgChat(row.id, "paciente", "Prefiro continuar pelo chat.");
           return res.json({ ok: true, status: c.status });
         }
-        c.status = "em_chamada"; c.expira = null; convites.set(row.id, c);
+        c.status = "em_chamada"; c.expira = null; await salvar(row.id, c);
         const t = await tokenPara(row, q);
         return res.json({ ok: true, status: c.status, papel: "paciente", ...t });
       } catch (e) { log.error("[VIDEO-TESTE] responder:", e.message); return res.status(502).json({ ok: false, error: "Não foi possível entrar na videochamada." }); }
@@ -161,7 +174,7 @@ export function criarRotasVideoTeste({ poolFn = getPool, daily = criarDailyClien
         const q = await quem(req, row);
         if (!q || q.papel !== "medico") return res.status(401).json({ ok: false, error: "Só o médico encerra o vídeo." });
         await daily.excluirSala(nomeSala("cj24-teste", row.id));
-        const c = estadoDe(row.id); c.status = "encerrado"; c.expira = null; convites.set(row.id, c);
+        const c = await estadoDe(row.id); c.status = "encerrado"; c.expira = null; await salvar(row.id, c);
         await msgChat(row.id, "medico", "Videochamada encerrada. A consulta continua por aqui, pelo chat.");
         return res.json({ ok: true, status: c.status });
       } catch (e) { log.error("[VIDEO-TESTE] encerrar-video:", e.message); return res.status(502).json({ ok: false, error: "Não foi possível encerrar o vídeo." }); }
