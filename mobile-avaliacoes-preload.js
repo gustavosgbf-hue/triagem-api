@@ -2,6 +2,7 @@ import express from 'express';
 import pg from 'pg';
 import jwt from 'jsonwebtoken';
 import { ehTokenMedico } from './auth-tokens.js';
+import { garantirSchemaReabertura } from './reabertura.js';
 
 const { Pool } = pg;
 const pool = new Pool({
@@ -27,7 +28,7 @@ function ensureSchema() {
       );
       CREATE INDEX IF NOT EXISTS idx_avaliacoes_medicos_medico_data
         ON avaliacoes_medicos (medico_id, criado_em DESC);
-    `).catch((error) => {
+    `).then(() => garantirSchemaReabertura(pool)).catch((error) => {
       schemaReady = null;
       throw error;
     });
@@ -99,6 +100,8 @@ async function atendimentoAvaliavelDoPaciente(pacienteId, atendimentoId) {
        AND NULLIF((f.medico_id)::text,'') IS NOT NULL
        AND COALESCE(LOWER(f.status),'') IN ('encerrado','finalizado','finalizada','concluido','concluído','arquivado')
        AND COALESCE(f.tipo,'') NOT LIKE 'renovacao_%'
+       -- Com pedido de reabertura (qualquer estado), não pedimos avaliação.
+       AND NOT EXISTS (SELECT 1 FROM atendimento_reaberturas rr WHERE rr.atendimento_id=f.id)
        AND (((f.conta_paciente_id)::text) = $4::text OR (((f.conta_paciente_id)::text) IS NULL AND ((
          regexp_replace(COALESCE(f.cpf,''), '\\D', '', 'g') = $2
          OR regexp_replace(COALESCE(f.pagador_cpf,''), '\\D', '', 'g') = $2
