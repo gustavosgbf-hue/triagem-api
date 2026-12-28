@@ -5679,7 +5679,7 @@ function resumoPublicoAtendimento(at) {
 app.get("/api/atendimento/status/:id", async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, status, tipo, medico_nome, meet_link, criado_em, assumido_em, encerrado_em,
+      `SELECT id, status, tipo, medico_id, medico_nome, meet_link, criado_em, assumido_em, encerrado_em,
               nome, tel, cpf, data_nascimento, idade, sexo, alergias, cronicas, medicacoes,
               queixa, triagem, solicita, email, prontuario, prontuario AS prontuario_salvo,
               pagamento_status, pagamento_confirmado_em, pagbank_order_id, efi_charge_id, categoria_atendimento,
