@@ -2577,6 +2577,13 @@ async function initDB() {
     await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_ag_esp_v4_order ON agendamentos_especialistas(v4_upgrade_order_id) WHERE v4_upgrade_order_id IS NOT NULL`).catch(()=>{});
 
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_efi ON agendamentos_especialistas(efi_charge_id)`).catch(()=>{});
+    // Pedido do proprietário (28/12/2026): Dr. Paulo Almeida (id 10, psiquiatria) e
+    // Dra. Danielle Lourdes (id 12, dermatologia) deixam de atender como especialistas.
+    // Cadastro e histórico ficam; só saem do portal, das buscas e das ofertas.
+    await pool.query(`UPDATE especialistas SET ativo=false, visivel=false
+      WHERE id IN (10,12) AND (ativo IS DISTINCT FROM false OR visivel IS DISTINCT FROM false)
+        AND ((id=10 AND nome ILIKE 'paulo almeida%') OR (id=12 AND nome ILIKE 'danielle lourdes%'))`)
+      .catch(e=>console.warn('[DB] Desligar especialistas 10/12:', e.message));
     // Ajuste solicitado pelo proprietário: somente cadastro ativo do Dr. Paulo (id 10).
     await pool.query(`UPDATE especialistas SET valor_consulta = 250.00
       WHERE id = 10 AND nome_exibicao = 'Dr. Paulo Almeida'
