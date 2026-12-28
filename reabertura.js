@@ -31,6 +31,7 @@ export function garantirSchemaReabertura(pool) {
   ALTER TABLE atendimento_reaberturas ADD COLUMN IF NOT EXISTS motivo TEXT NOT NULL DEFAULT 'falha_comunicacao' CHECK (motivo='falha_comunicacao');
   ALTER TABLE atendimento_reaberturas ADD COLUMN IF NOT EXISTS admin_solicitacao_email_estado TEXT;
   ALTER TABLE atendimento_reaberturas ADD COLUMN IF NOT EXISTS admin_decisao_email_estado TEXT;
+  ALTER TABLE atendimento_reaberturas ADD COLUMN IF NOT EXISTS resposta_medico TEXT;
   CREATE INDEX IF NOT EXISTS idx_reaberturas_medico ON atendimento_reaberturas(medico_id,solicitada_em) WHERE estado='pendente';`)
     .catch(e=>{schemas.delete(schemaKey);throw e;}));
   return schemas.get(schemaKey);
@@ -128,6 +129,9 @@ export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedic
   async function decidir(req,res){
     const id=Number(req.params.id);const decisao=req.body?.decisao;
     if(!validId(id)||!['aceitar','recusar'].includes(decisao))return entregar(res,erro(400,'Decisão inválida.'));
+    // "Responder sem reabrir": a médica manda uma mensagem curta, que entra no fim da conversa.
+    const mensagem=decisao==='recusar'?String(req.body?.mensagem||'').replace(/\s+/g,' ').trim():'';
+    if(decisao==='recusar'&&(mensagem.length<5||mensagem.length>600))return entregar(res,erro(400,'Escreva uma resposta para o paciente (5 a 600 caracteres).'));
     const resultado=await transacao(pool,async q=>{
       const at=await lerAt(q,id,true);if(!at||!match(req.medico.id,at.medico_id))return erro(404,'Atendimento não encontrado.');
       const pedido=await lerPedido(q,id);
@@ -138,9 +142,12 @@ export function criarServicoReabertura({pool,acesso,checkMedico,decodificarMedic
         return erro(409,'A solicitação já foi decidida.');
       }
       if(estado.status!=='pendente')return erro(409,'A solicitação não está mais disponível.');
-      const {rows}=await q.query(`UPDATE atendimento_reaberturas SET estado=$2,decidida_em=NOW(),
+      const {rows}=await q.query(`UPDATE atendimento_reaberturas SET estado=$2,decidida_em=NOW(),resposta_medico=$3,
          paciente_email_estado='pendente',paciente_push_estado='pendente',paciente_web_push_estado='pendente',admin_decisao_email_estado='pendente'
-         WHERE atendimento_id=$1 AND estado='pendente' RETURNING *`,[id,decisao==='aceitar'?'aceita':'recusada']);
+         WHERE atendimento_id=$1 AND estado='pendente' RETURNING *`,[id,decisao==='aceitar'?'aceita':'recusada',mensagem||null]);
+      if(rows[0]&&mensagem){
+        await q.query('INSERT INTO mensagens (atendimento_id,autor,autor_id,texto) VALUES ($1,$2,$3,$4)',[id,'medico',Number(req.medico.id),mensagem]);
+      }
       return {...resposta(at,rows[0]),notificar:{at,pedido:rows[0]}};
     });
     if(resultado.notificar){

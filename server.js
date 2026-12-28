@@ -85,6 +85,7 @@ import {
 } from "./agendamento-acesso.js";
 import { registrarRotasRepasses } from "./medico-repasses-admin.js";
 import { registrarRotasFinanceiro } from "./financeiro-marketing.js";
+import { registrarRotaMargemGooglePalavras } from "./google-keyword-margin.js";
 import { criarTokensIntegracao } from "./integracoes-tokens.js";
 import { registrarRotasAutopilot } from "./autopilot.js";
 import { registrarRotasOperacao } from "./operacao.js";
@@ -1137,13 +1138,13 @@ async function obterGoogleAdsAccessToken() {
 const obterGoogleAdsReportingAccessToken = createGoogleAdsReportingTokenProvider({ fallback: obterGoogleAdsAccessToken });
 
 // Consulta GAQL genérica (somente leitura) usada pelo financeiro.
-async function consultarGoogleAdsGaql(query) {
+async function consultarGoogleAdsGaql(query, {signal} = {}) {
   const cfg = googleAdsReportingConfig();
   const token = await obterGoogleAdsReportingAccessToken();
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   const res = await fetch(`https://googleads.googleapis.com/${cfg.apiVersion}/customers/${cfg.customerId}/googleAds:searchStream`,
-    { method: "POST", headers, body: JSON.stringify({ query }) });
+    { method: "POST", headers, body: JSON.stringify({ query }), ...(signal ? {signal} : {}) });
   const text = await res.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { raw: text }; }
@@ -5679,7 +5680,7 @@ function resumoPublicoAtendimento(at) {
 app.get("/api/atendimento/status/:id", async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, status, tipo, medico_nome, meet_link, criado_em, assumido_em, encerrado_em,
+      `SELECT id, status, tipo, medico_id, medico_nome, meet_link, criado_em, assumido_em, encerrado_em,
               nome, tel, cpf, data_nascimento, idade, sexo, alergias, cronicas, medicacoes,
               queixa, triagem, solicita, email, prontuario, prontuario AS prontuario_salvo,
               pagamento_status, pagamento_confirmado_em, pagbank_order_id, efi_charge_id, categoria_atendimento,
@@ -10675,11 +10676,14 @@ app.get("/api/memed/token", checkMedicoOuEspecialista, async (req, res) => {
 app.get("/api/admin/historico", checkAdmin, async (req, res) => {
   try {
     const { medico_id, data_inicio, data_fim, busca } = req.query;
+    // Data de referência do atendimento: encerramento; se ainda não encerrou, assunção; senão criação.
+    // Filtrar/ordenar por criado_em escondia atendimentos criados semanas antes e encerrados depois (ex.: #6004).
+    const DATA_REF = `COALESCE(encerrado_em, assumido_em, criado_em)`;
     let where = `WHERE status IN ('encerrado','expirado','arquivado','assumido')`;
     const params = [];
     if (medico_id) { params.push(medico_id); where += ` AND medico_id=$${params.length}`; }
-    if (data_inicio) { params.push(data_inicio); where += ` AND criado_em >= $${params.length}::date`; }
-    if (data_fim) { params.push(data_fim); where += ` AND criado_em < ($${params.length}::date + interval '1 day')`; }
+    if (data_inicio) { params.push(data_inicio); where += ` AND ${DATA_REF} >= ($${params.length}::date::timestamp AT TIME ZONE 'America/Fortaleza')`; }
+    if (data_fim) { params.push(data_fim); where += ` AND ${DATA_REF} < (($${params.length}::date + 1)::timestamp AT TIME ZONE 'America/Fortaleza')`; }
     if (busca) { params.push(`%${busca}%`); where += ` AND (nome ILIKE $${params.length} OR tel ILIKE $${params.length} OR cpf ILIKE $${params.length})`; }
     const result = await pool.query(
       `SELECT id,origem_plataforma,nome,tel,tel_documentos,cpf,email,tipo,triagem,queixa,status,pagamento_status,
@@ -10687,8 +10691,9 @@ app.get("/api/admin/historico", checkAdmin, async (req, res) => {
               medico_id,medico_nome,prontuario,prontuario AS prontuario_salvo,
               criado_em,assumido_em,encerrado_em,data_nascimento,idade,sexo,alergias,cronicas,medicacoes,
               solicita,status_atendimento,documentos_emitidos,questionario,anexos_urls,endereco_envio,
-              frete_modalidade,frete_valor
-       FROM fila_atendimentos ${where} ORDER BY criado_em DESC LIMIT 200`,
+              frete_modalidade,frete_valor,
+              ${DATA_REF} AS data_referencia
+       FROM fila_atendimentos ${where} ORDER BY ${DATA_REF} DESC, id DESC LIMIT 200`,
       params
     );
     const medicos = await pool.query(`SELECT id,nome,nome_exibicao FROM medicos WHERE ativo=true ORDER BY nome`);
@@ -11101,6 +11106,15 @@ app.post("/api/admin/modo-proprietario", checkAdmin, async (req, res) => {
   } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
 const financeiroMarketing = registrarRotasFinanceiro(app, { pool, checkAdmin, adminEmail: ADMIN_MEDICO_EMAIL, consultarGoogleAds: consultarGoogleAdsGaql, tokens: tokensIntegracao });
+registrarRotaMargemGooglePalavras(app, {
+  pool, checkAdmin,
+  consultarGoogleAds: (query, options) => {
+    if (!String(process.env.GOOGLE_ADS_REPORTING_SERVICE_ACCOUNT_JSON || "").trim()) {
+      throw new Error("relatorio_requer_conta_de_servico");
+    }
+    return consultarGoogleAdsGaql(query, options);
+  }
+});
 registrarRotasAutopilot(app, { pool, checkAdmin, tokens: tokensIntegracao, adminEmail: ADMIN_MEDICO_EMAIL, financeiro: financeiroMarketing });
 registrarRotasOperacao(app, { pool, checkAdmin });
 registrarRotasMetaAtribuicao(app, { pool, checkAdmin });
