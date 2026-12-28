@@ -293,6 +293,10 @@ app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async
           await confirmarStripeAgendamento(session);
           return res.json({received:true});
         }
+        if (session.metadata?.origem === 'especialista_upgrade') {
+          await v4ConfirmarUpgradeStripe(session);
+          return res.json({received:true});
+        }
         const atendimentoId = Number.parseInt(String(session.metadata?.atendimento_id || ""), 10) || null;
         if (atendimentoId) {
           if (session.metadata?.origem === "renovacao_receita") {
@@ -9520,7 +9524,8 @@ app.post('/api/especialista/v4/consulta/:id/upgrade/pix',authPaciente,async(req,
     const v=v4ValidarUpgrade(ag);
     if(!v.ok)return res.status(409).json({ok:false,error:v.error});
     if(ag.v4_upgrade_status!=='aceito' || !ag.v4_upgrade_aceito_em)return res.status(409).json({ok:false,error:'Aguarde a aceitação do médico'});
-    if(ag.v4_upgrade_order_id)return res.status(409).json({ok:false,error:'PIX complementar existente. Consulte o status antes de solicitar outro.'});
+    if(String(ag.v4_upgrade_order_id||'').startsWith('STRIPE-')&&!(await v4LiberarCartaoAbandonado(ag)))return res.status(409).json({ok:false,error:'Pagamento com cartão em processamento.'});
+    else if(ag.v4_upgrade_order_id&&!String(ag.v4_upgrade_order_id).startsWith('STRIPE-'))return res.status(409).json({ok:false,error:'PIX complementar existente. Consulte o status antes de solicitar outro.'});
     const cpf=String(ag.paciente_cpf||'').replace(/\D/g,'');
     if(cpf.length!==11)return res.status(400).json({ok:false,error:'CPF necessário para pagamento'});
     // Atomic claim across app instances: a random unique processing reference prevents duplicate billing.
@@ -9562,6 +9567,57 @@ app.post('/api/especialista/v4/upgrade/pagbank/webhook',async(req,res)=>{
   if(!orderIdPagBankValido(orderId))return;
   try{await v4ConfirmarUpgradePagBank(orderId);}catch(e){console.warn('[V4-UPGRADE-WH] Falha na reconciliação:',e.message);}
 });
+// Diferença da mudança para vídeo por cartão (Stripe Checkout). O valor vem sempre do servidor.
+const v4CartaoUpgradePronto=()=>!!stripe&&process.env.ESPECIALISTAS_V4_CARTAO_LIBERADO==='1'&&stripeCartaoProntoProducao();
+async function v4ConfirmarUpgradeStripe(session){
+  if(!v4UpgradeLiberado()||!session||session.metadata?.origem!=='especialista_upgrade'||session.payment_status!=='paid'||session.currency!=='brl')return null;
+  const id=Number(session.metadata?.agendamento_id);if(!Number.isSafeInteger(id)||id<=0)return null;
+  const ag=await v4ConsultarAgendamento(id),orderId='STRIPE-'+session.id;
+  if(!ag||ag.v4_upgrade_order_id!==orderId||ag.v4_upgrade_status!=='aceito'||ag.modalidade!=='chat'||ag.pagamento_status!=='confirmado')return null;
+  const v=v4ValidarUpgrade(ag);if(!v.ok||Number(session.amount_total)!==v.diff)return null;
+  const total=v4TotalPago(ag)+v.diff,repasse=calcularRepasse({totalPagoCentavos:total,repassePercentual:v.cfg.repassePercentual});
+  const {rows}=await pool.query(`UPDATE agendamentos_especialistas SET modalidade='video',v4_upgrade_status='pago',v4_upgrade_pago_centavos=$2,v4_total_pago_centavos=$3,v4_repasse_centavos=$4,valor_repasse=$4::numeric/100 WHERE id=$1 AND v4_upgrade_order_id=$5 AND v4_upgrade_status='aceito' AND modalidade='chat' AND pagamento_status='confirmado' AND COALESCE(v4_upgrade_pago_centavos,0)=0 RETURNING id`,[id,v.diff,total,repasse,orderId]);
+  if(rows.length)console.log(`[V4-UPGRADE-STRIPE] consulta #${id} migrada para vídeo`);
+  return rows[0]||null;
+}
+// Sessão de cartão aberta impede um Pix e vice-versa; uma sessão expirada ou abandonada libera a troca.
+async function v4LiberarCartaoAbandonado(ag){
+  const o=String(ag.v4_upgrade_order_id||'');if(!o.startsWith('STRIPE-')||!stripe)return true;
+  try{const sess=await stripe.checkout.sessions.retrieve(o.slice(7));
+    if(sess.payment_status==='paid'){await v4ConfirmarUpgradeStripe(sess);return false}
+    if(sess.status==='open')await stripe.checkout.sessions.expire(sess.id);
+    await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=NULL WHERE id=$1 AND v4_upgrade_order_id=$2`,[ag.id,o]);return true;
+  }catch(e){console.warn('[V4-UPGRADE-STRIPE] liberar:',e.message);return false}
+}
+app.post('/api/especialista/v4/consulta/:id/upgrade/cartao',authPaciente,async(req,res)=>{
+  if(!v4UpgradeLiberado())return res.status(403).json({ok:false,error:'Migração em homologação'});
+  if(!v4CartaoUpgradePronto())return res.status(503).json({ok:false,error:'Cartão indisponível no momento. Use o Pix.'});
+  const id=parseIdAgendamento(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
+  try{
+    let ag=await v4ConsultarAgendamento(id);
+    if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
+    const v=v4ValidarUpgrade(ag);if(!v.ok)return res.status(409).json({ok:false,error:v.error});
+    if(ag.v4_upgrade_status!=='aceito'||!ag.v4_upgrade_aceito_em)return res.status(409).json({ok:false,error:'Aguarde a aceitação do médico'});
+    const o=String(ag.v4_upgrade_order_id||'');
+    if(o.startsWith('STRIPE-')){const sess=await stripe.checkout.sessions.retrieve(o.slice(7)).catch(()=>null);
+      if(sess?.status==='open'&&sess.url)return res.json({ok:true,url:sess.url});
+      if(sess?.payment_status==='paid'){await v4ConfirmarUpgradeStripe(sess);return res.status(409).json({ok:false,error:'Pagamento já recebido.'})}
+      await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=NULL WHERE id=$1 AND v4_upgrade_order_id=$2`,[id,o]);
+    }else if(o&&!o.startsWith('CLAIM-'))return res.status(409).json({ok:false,error:'Já existe um Pix gerado para esta diferença. Pague o Pix ou aguarde ele vencer.'});
+    const claim='CLAIM-'+randomUUID();
+    const {rowCount}=await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=$2 WHERE id=$1 AND v4_upgrade_status='aceito' AND v4_upgrade_order_id IS NULL`,[id,claim]);
+    if(!rowCount)return res.status(409).json({ok:false,error:'Pagamento já em processamento'});
+    try{
+      const volta=`https://consultaja24h.com.br/paciente.html?consulta=${id}`;
+      const session=await stripe.checkout.sessions.create({mode:'payment',locale:'pt-BR',payment_method_types:['card'],customer_email:ag.paciente_email||undefined,
+        line_items:[{price_data:{currency:'brl',product_data:{name:'Complemento de videochamada da consulta'},unit_amount:v.diff},quantity:1}],
+        metadata:{origem:'especialista_upgrade',agendamento_id:String(id)},payment_intent_data:{metadata:{origem:'especialista_upgrade',agendamento_id:String(id)}},
+        success_url:volta+'&pagamento=ok',cancel_url:volta+'&pagamento=cancelado',expires_at:Math.floor(Date.now()/1000)+30*60},{idempotencyKey:'v4-up-'+id+'-'+claim});
+      await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=$2 WHERE id=$1 AND v4_upgrade_order_id=$3`,[id,'STRIPE-'+session.id,claim]);
+      return res.json({ok:true,url:session.url});
+    }catch(err){await pool.query(`UPDATE agendamentos_especialistas SET v4_upgrade_order_id=NULL WHERE id=$1 AND v4_upgrade_order_id=$2`,[id,claim]).catch(()=>{});console.warn('[V4-UPGRADE-STRIPE]',err.message);return res.status(502).json({ok:false,error:'Não foi possível abrir o pagamento com cartão.'})}
+  }catch(e){return res.status(503).json({ok:false,error:'Não foi possível preparar pagamento'})}
+});
 app.get('/api/especialista/v4/consulta/:id/upgrade/medico',authEspecialista,async(req,res)=>{
   const id=parseIdAgendamento(req.params.id);
   if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
@@ -9584,11 +9640,12 @@ app.get('/api/especialista/v4/consulta/:id/upgrade/status',authPaciente,async(re
   const id=parseIdAgendamento(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Consulta inválida'});
   try{
     const ag=await v4ConsultarAgendamento(id);if(!ag||Number(ag.paciente_id)!==Number(req.pacienteId))return res.status(404).json({ok:false,error:'Consulta não encontrada'});
-    if(v4UpgradeLiberado()&&ag.v4_upgrade_status==='aceito'&&ag.v4_upgrade_order_id&&!String(ag.v4_upgrade_order_id).startsWith('CLAIM-'))await v4ConfirmarUpgradePagBank(ag.v4_upgrade_order_id);
+    const oid=String(ag.v4_upgrade_order_id||'');
+    if(v4UpgradeLiberado()&&ag.v4_upgrade_status==='aceito'&&oid&&!oid.startsWith('CLAIM-')){if(oid.startsWith('STRIPE-')){const sess=await stripe?.checkout.sessions.retrieve(oid.slice(7)).catch(()=>null);if(sess?.payment_status==='paid')await v4ConfirmarUpgradeStripe(sess)}else await v4ConfirmarUpgradePagBank(oid)}
     const atual=await v4ConsultarAgendamento(id);
     // Upgrade option is visible only when the doctor enabled it; otherwise the patient never sees it.
     const vu=v4ValidarUpgrade(atual);const podeUpgrade=v4UpgradeLiberado()&&v4AceitaUpgrade(atual)&&vu.ok;
-    res.set('Cache-Control','no-store');return res.json({ok:true,status:atual.v4_upgrade_status||'nenhum',modalidade:atual.modalidade,video_liberado:v4VideoLiberado()&&atual.modalidade==='video'&&(atual.pagamento_status==='confirmado'),upgrade_disponivel:podeUpgrade,diferenca_centavos:podeUpgrade?vu.diff:(atual.v4_upgrade_centavos||0),origem:atual.v4_upgrade_origem||null,oferta_automatica:podeUpgrade&&!atual.v4_upgrade_status&&v4MinutosDeConsulta(atual)>=V4_UPGRADE_MIN_MINUTOS,medico:atual.especialista_nome||null});
+    res.set('Cache-Control','no-store');return res.json({ok:true,status:atual.v4_upgrade_status||'nenhum',modalidade:atual.modalidade,video_liberado:v4VideoLiberado()&&atual.modalidade==='video'&&(atual.pagamento_status==='confirmado'),upgrade_disponivel:podeUpgrade,diferenca_centavos:podeUpgrade?vu.diff:(atual.v4_upgrade_centavos||0),origem:atual.v4_upgrade_origem||null,metodos:[...(PAGBANK_TOKEN?['pix']:[]),...(v4CartaoUpgradePronto()?['cartao']:[])],oferta_automatica:podeUpgrade&&!atual.v4_upgrade_status&&v4MinutosDeConsulta(atual)>=V4_UPGRADE_MIN_MINUTOS,medico:atual.especialista_nome||null});
   }catch(e){return res.status(503).json({ok:false,error:'Não foi possível consultar o status'});}
 });
 
