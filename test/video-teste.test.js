@@ -47,16 +47,28 @@ async function servidor({ admin, row }) {
   const f = fakeDaily();
   const daily = criarDailyCliente({ apiKey: KEY, fetchImpl: f.fetchImpl });
   const modoTeste = { adminDaRequisicao: async (req) => (req.get("authorization") === "Bearer admin" ? admin : null) };
-  const poolFn = () => ({ query: async (_sql, [id]) => ({ rows: id === row.id ? [row] : [] }) });
+  // Banco falso: atendimento fictício + tabela de convites (compartilhada entre "instâncias").
+  const convites = new Map();
+  const poolFn = () => ({ query: async (sql, params = []) => {
+    if (/CREATE TABLE/.test(sql)) return { rows: [] };
+    if (/FROM modo_teste_video_convites/.test(sql)) { const c = convites.get(params[0]); return { rows: c ? [c] : [] }; }
+    if (/INSERT INTO modo_teste_video_convites/.test(sql)) { convites.set(params[0], { status: params[1], seq: params[2], expira: params[3] }); return { rows: [] }; }
+    const [id] = params; return { rows: id === row.id ? [row] : [] };
+  } });
   const app = express();
   criarRotasVideoTeste({ poolFn, daily, modoTeste, log: { log() {}, error() {} } }).instalar(app);
+  // Segunda instância do servidor, com o mesmo banco: o convite precisa valer nas duas.
+  const app2 = express(); app2.use(express.json());
+  criarRotasVideoTeste({ poolFn, daily, modoTeste, log: { log() {}, error() {} } }).instalar(app2);
   const srv = app.listen(0); await new Promise((r) => srv.once("listening", r));
-  return { base: `http://127.0.0.1:${srv.address().port}`, srv, f };
+  const srv2 = app2.listen(0); await new Promise((r) => srv2.once("listening", r));
+  srv.on("close", () => srv2.close());
+  return { base: `http://127.0.0.1:${srv.address().port}`, base2: `http://127.0.0.1:${srv2.address().port}`, srv, f };
 }
 
 test("médico, paciente com chave e acesso negado", async () => {
   const row = { id: 3, nome: "Mariana Exemplo", chave: "k-abc-123", admin_medico_id: 9, status: "aguardando" };
-  const { base, srv, f } = await servidor({ admin: { id: 9, nome: "Dr. Teste" }, row });
+  const { base, base2, srv, f } = await servidor({ admin: { id: 9, nome: "Dr. Teste" }, row });
   try {
     const med = await (await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: { Authorization: "Bearer admin" } })).json();
     assert.equal(med.papel, "medico"); assert.ok(med.token.endsWith("true")); assert.ok(!JSON.stringify(med).includes(KEY));
@@ -67,8 +79,8 @@ test("médico, paciente com chave e acesso negado", async () => {
     assert.equal(naoPac.status, 401, "paciente não inicia vídeo");
     const conv = await (await fetch(`${base}/api/admin/modo-teste/video/-3/convite`, { method: "POST", headers: { Authorization: "Bearer admin" } })).json();
     assert.equal(conv.status, "chamando");
-    const est = await (await fetch(`${base}/api/admin/modo-teste/video/-3/estado`, { headers: P })).json();
-    assert.equal(est.status, "chamando"); assert.equal(est.papel, "paciente");
+    const est = await (await fetch(`${base2}/api/admin/modo-teste/video/-3/estado`, { headers: P })).json();
+    assert.equal(est.status, "chamando", "convite feito numa instância aparece na outra"); assert.equal(est.papel, "paciente");
     const pac = await (await fetch(`${base}/api/admin/modo-teste/video/-3/responder`, { method: "POST", headers: P, body: JSON.stringify({ aceitar: true }) })).json();
     assert.equal(pac.papel, "paciente"); assert.ok(pac.token.endsWith("false"));
     const rec = await (await fetch(`${base}/api/admin/modo-teste/video/-3/entrar`, { method: "POST", headers: P })).json();
