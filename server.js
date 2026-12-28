@@ -1867,6 +1867,8 @@ const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
 
 async function sendWhatsAppMessage(to, text) {
+  // Desligado até o template ser aprovado e o envio real validado (WHATSAPP_PACIENTE_ENABLED=true liga).
+  if (process.env.WHATSAPP_PACIENTE_ENABLED !== "true") return { ok: false, skipped: true };
   const url = `https://graph.facebook.com/v25.0/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
 
   const response = await fetch(url, {
@@ -9106,6 +9108,22 @@ app.post('/api/admin/especialista/criar', checkAdmin, async (req, res) => {
 });
 
 // ── ESPECIALISTAS: admin — listar todos ──────────────────────────────────────
+// Mostrar ou esconder um especialista credenciado na lista pública do site (/consulta).
+// Só vale para quem tem RQE verificado e está ativo; não mexe em pedidos, agenda nem pagamentos.
+app.patch('/api/admin/especialistas/:id/visivel', checkAdmin, async (req, res) => {
+  const id = Number(req.params.id), visivel = req.body?.visivel;
+  if (!Number.isSafeInteger(id) || id <= 0 || typeof visivel !== 'boolean') return res.status(400).json({ ok: false, error: 'Dados inválidos' });
+  try {
+    const { rows } = await pool.query(
+      `UPDATE especialistas SET visivel = $2
+        WHERE id = $1 AND ativo = true AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL
+        RETURNING id, visivel, (senha_hash IS NOT NULL) AS credencial`, [id, visivel]);
+    if (!rows.length) return res.status(409).json({ ok: false, error: 'Só especialistas ativos com RQE verificado podem aparecer no site.' });
+    console.log(`[V4-VITRINE] especialista #${id} visivel=${visivel}`);
+    return res.json({ ok: true, visivel: rows[0].visivel, credencial: rows[0].credencial });
+  } catch (e) { return res.status(503).json({ ok: false, error: 'Não foi possível salvar.' }); }
+});
+
 app.get('/api/admin/especialistas', checkAdmin, async (req, res) => {
   try {
 const { rows } = await pool.query(
