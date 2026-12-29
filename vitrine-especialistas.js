@@ -64,7 +64,7 @@ function realProfile(r,{config,canBook,slots,emBreve}){
 export function montarVitrineEspecialistas(rows,{config,canBook=false,slots=new Map(),emBreve=()=>false}={}){
  const profiles=[];
  const matching=new Map();
- // Only verified rows can override a fixed profile. Explicit unpublishing must win over seed.
+ // Only verified rows can override a fixed profile. Explicit unpublishing (ocultoNoSite) wins over seed.
  for(const r of rows){
   const i=identity(r.uf,r.crm);
   if(i&&r.v4_rqe_verificado_em)matching.set(i,r);
@@ -76,6 +76,9 @@ export function montarVitrineEspecialistas(rows,{config,canBook=false,slots=new 
   used.add(i);
   const current=realProfile(r,{config,canBook,slots,emBreve});
   if(current)profiles.push({...seedProfile(seed),...current,photo:current.photo||seedProfile(seed).photo,bio:current.bio||seed.bio,micro:seed.micro});
+  // Cadastro em andamento (convite enviado, senha ainda não criada) não tira do site quem já estava publicado.
+  // Só some quando o admin ocultar de propósito ("No site" desligado).
+  else if(r.v4_config?.ocultoNoSite!==true)profiles.push(seedProfile(seed));
  }
  for(const r of rows){
   const i=identity(r.uf,r.crm);

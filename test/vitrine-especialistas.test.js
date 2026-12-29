@@ -21,11 +21,13 @@ test('one directory preserves published fixed cards, new verified visible profil
  assert.match(specialistReply([current.at(-1)],'pediatria').reply,/sem horários agendáveis confirmados/);
  assert.equal(chaveVitrine('Medicina de Família e Comunidade'),'medicina-de-familia-e-comunidade');
 });
-test('verified existing fixed identity replaces seed, explicit despublication suppresses it',()=>{
+test('verified existing fixed identity replaces seed; only explicit despublication suppresses it',()=>{
  const row=medico({id:11,nome_exibicao:'Dra. Mariana J. Franco',crm:'236748',uf:'SP',rqe:'136829',especialidade:'Endocrinologia'});
  const merged=montarVitrineEspecialistas([row],{config});
  assert.equal(merged.length,5);assert.equal(merged.filter(p=>p.name.includes('Mariana')).length,1);
- const hidden=montarVitrineEspecialistas([{...row,visivel:false}],{config});assert.equal(hidden.length,4);assert(!hidden.some(p=>p.name.includes('Mariana')));
+ // Cadastro em andamento (sem publicar ainda) mantém o card fixo; só o "No site" desligado de propósito oculta.
+ const emAndamento=montarVitrineEspecialistas([{...row,visivel:false}],{config});assert.equal(emAndamento.length,5);assert(emAndamento.some(p=>p.name.includes('Mariana')&&!p.agendavel));
+ const hidden=montarVitrineEspecialistas([{...row,visivel:false,v4_config:{ocultoNoSite:true}}],{config});assert.equal(hidden.length,4);assert(!hidden.some(p=>p.name.includes('Mariana')));
  const notVerified=montarVitrineEspecialistas([{...row,v4_rqe_verificado_em:null,visivel:false}],{config});assert.equal(notVerified.length,5);
 });
 test('only supported, verified active credentialed profile gets live chat id; video-only never appears as chat',()=>{
