@@ -2,7 +2,8 @@ import { configurarModalidades } from './v4-modalidades.js';
 import { gerarTokenReset, hashTokenReset, normalizarEmail, htmlEmailReset } from './especialista-senha-reset.js';
 
 const UFS = new Set('AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' '));
-const PREF_CONFIG = Object.freeze(configurarModalidades({chatCentavos:11990,videoCentavos:19990,repassePercentual:70}));
+// Referência histórica gravada no convite; o preço cobrado vem da tabela da especialidade (ou de preço próprio definido no admin).
+const PREF_CONFIG = Object.freeze((({chatCentavos,videoCentavos,repassePercentual})=>({chatCentavos,videoCentavos,repassePercentual}))(configurarModalidades({chatCentavos:11990,videoCentavos:19990,repassePercentual:70})));
 const PUBLIC_COLUMNS = 'id, especialidade, crm, uf, rqe, ativo, visivel, v4_origem_medico_id, v4_config';
 const SOURCE_STATUS = 'vinculado_v4_especialista';
 const normalizeDigits = x => typeof x === 'string' && /^\d{1,12}$/.test(x.trim()) ? x.trim().replace(/^0+(?=\d)/,'') : null;

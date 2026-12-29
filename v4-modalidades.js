@@ -4,19 +4,25 @@ export function centavos(v) {
   if(!Number.isSafeInteger(n)||n<0||n>100000000)return null;
   return n;
 }
-export function configurarModalidades({chatCentavos,videoCentavos,repassePercentual}) {
+export const TIPOS_V4=Object.freeze(['agendado','imediato']);
+const tipoV4=t=>t==='imediato'?'imediato':'agendado';
+// Agendado e imediato têm preços próprios por modalidade. Configurações antigas sem imediato herdam o agendado.
+export function configurarModalidades({chatCentavos,videoCentavos,chatImediatoCentavos,videoImediatoCentavos,repassePercentual}) {
   const chat=centavos(chatCentavos),video=centavos(videoCentavos),pct=Number(repassePercentual);
-  if(chat===null||chat===0||video===null||video<=chat||!Number.isFinite(pct)||pct<0||pct>100)throw Error('Configuração inválida');
-  return {chatCentavos:chat,videoCentavos:video,repassePercentual:pct};
+  const chatI=chatImediatoCentavos==null?chat:centavos(chatImediatoCentavos),videoI=videoImediatoCentavos==null?video:centavos(videoImediatoCentavos);
+  if(chat===null||chat===0||video===null||video<=chat||chatI===null||chatI===0||videoI===null||videoI<=chatI||!Number.isFinite(pct)||pct<0||pct>100)throw Error('Configuração inválida');
+  return {chatCentavos:chat,videoCentavos:video,chatImediatoCentavos:chatI,videoImediatoCentavos:videoI,repassePercentual:pct};
 }
-export function precificarModalidade(config,modalidade){
+export function precificarModalidade(config,modalidade,tipo='agendado'){
   if(!['chat','video'].includes(modalidade))return null;
+  if(tipoV4(tipo)==='imediato')return modalidade==='chat'?config.chatImediatoCentavos??config.chatCentavos:config.videoImediatoCentavos??config.videoCentavos;
   return modalidade==='chat'?config.chatCentavos:config.videoCentavos;
 }
-export function calcularUpgrade({config,valorPagoCentavos,modalidade='chat'}){
+// Diferença entre as modalidades correspondentes do mesmo tipo (agendado→agendado, imediato→imediato).
+export function calcularUpgrade({config,valorPagoCentavos,modalidade='chat',tipo='agendado'}){
   const pago=centavos(valorPagoCentavos);
-  if(pago===null||modalidade!=='chat'||pago!==config.chatCentavos)return null;
-  return config.videoCentavos-pago;
+  if(pago===null||modalidade!=='chat'||pago!==precificarModalidade(config,'chat',tipo))return null;
+  return precificarModalidade(config,'video',tipo)-pago;
 }
 export function calcularRepasse({totalPagoCentavos,repassePercentual}) {
   const total=centavos(totalPagoCentavos),pct=Number(repassePercentual);

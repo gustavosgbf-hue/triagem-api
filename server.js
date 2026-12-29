@@ -6,6 +6,8 @@ import { previewAssistenteAgenda, montarInterpretadorAgenda } from './v4-assiste
 import { registrarSandboxAdminV4 } from './v4-admin-sandbox.js';
 import { registrarCatalogoV4, validarDestinoV4 } from './v4-catalogo.js';
 import { consultarVitrineEspecialistas, registrarVitrineEspecialistas } from './vitrine-especialistas.js';
+import { registrarImediatoV4, migrarImediato } from "./v4-imediato.js";
+import { registrarPlanoAgendaV4, montarInterpretadorPlano, modalidadeDoHorario } from "./v4-agenda-plano.js";
 import { registrarAgendaRealV4, filtrarBloqueiosV4, preferenciasV4, avisarConfirmacaoMedicoV4 } from './v4-agenda-real.js';
 import { criarGatewayOfertaV4 } from './v4-gateway-ofertas.js';
 import { migrarAnexosV4, inserirAnexoV4, anexosV4Assinados, registrarAnexosV4 } from './v4-anexos-privados.js';
@@ -2549,6 +2551,7 @@ async function initDB() {
       criado_em               TIMESTAMP DEFAULT NOW()
     )`).catch(()=>{});
     await migrarOfertas(pool);
+    await migrarImediato(pool).catch(e=>console.warn('[V4-IMEDIATO] migração adiada:',e.message));
     await migrarLimiteDisponibilidadeEspecialista(pool);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_especialista ON agendamentos_especialistas(especialista_id)`).catch(()=>{});
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_ag_esp_pagbank ON agendamentos_especialistas(pagbank_order_id)`).catch(()=>{});
@@ -8654,7 +8657,7 @@ const lookupVitrineEspecialistas = () => consultarVitrineEspecialistas(pool,{
   slotsFor:async(rows)=>{
     const agora=new Date();
     const ocupados=await mapaOcupadosEspecialistas(rows.map(r=>r.id),agora,new Date(agora.getTime()+AGENDA_HORIZONTE_DIAS*86400000));
-    return new Map(rows.map(r=>[Number(r.id),removerOcupadosIso(filtrarBloqueiosV4(normalizarDisponibilidadeEspecialista(r.disponibilidade,{recorrenteSemanal:false,agora}),r.v4_config),ocupados.get(Number(r.id)))]));
+    return new Map(rows.map(r=>[Number(r.id),removerOcupadosIso(filtrarBloqueiosV4(normalizarDisponibilidadeEspecialista(r.disponibilidade,{recorrenteSemanal:false,agora}),r.v4_config).filter(x=>modalidadeDoHorario(r.v4_config,x?.iso??x)!=='video'),ocupados.get(Number(r.id)))]));
   }
 });
 registrarVitrineEspecialistas(app,{lookup:lookupVitrineEspecialistas,limiter:rlGeral});
@@ -8831,14 +8834,25 @@ async function notificarAgendamentoEspecialistaConfirmado(agendamentoId) {
 const v4VideoLiberado = () => process.env.ESPECIALISTAS_V4_VIDEO_PUBLICO === '1';
 const v4UpgradeLiberado = () => v4VideoLiberado() && process.env.ESPECIALISTAS_V4_UPGRADE_PUBLICO === '1';
 // Default values serve as admin-editable initialization only, not pricing in charge handlers.
-const V4_PRECO_INICIAL = Object.freeze({chatCentavos:11990,videoCentavos:19990,repassePercentual:70});
+const V4_PRECO_INICIAL = Object.freeze({chatCentavos:11990,videoCentavos:19990,chatImediatoCentavos:12990,videoImediatoCentavos:21990,repassePercentual:70});
+const V4_CHAVES_PRECO=['chatCentavos','videoCentavos','chatImediatoCentavos','videoImediatoCentavos','repassePercentual'];
+const soPrecos=o=>Object.fromEntries(V4_CHAVES_PRECO.filter(k=>o&&o[k]!=null).map(k=>[k,o[k]]));
+// Preços por especialidade, editáveis no administrativo. Cache curto porque há várias instâncias.
+const v4PrecosEspecialidade=new Map();
+async function v4CarregarPrecosEspecialidade(){
+  try{
+    await pool.query("CREATE TABLE IF NOT EXISTS v4_precos_especialidade (especialidade TEXT PRIMARY KEY, config JSONB NOT NULL, atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+    const {rows}=await pool.query("SELECT especialidade,config FROM v4_precos_especialidade");
+    v4PrecosEspecialidade.clear();for(const r of rows)v4PrecosEspecialidade.set(r.especialidade,soPrecos(r.config));
+  }catch{}
+}
+setTimeout(()=>v4CarregarPrecosEspecialidade(),3000).unref?.();
+setInterval(()=>v4CarregarPrecosEspecialidade(),60000).unref();
+// Ordem: valor inicial < tabela da especialidade < preço próprio do profissional (somente quando o admin marcou precoProprio).
 function v4ConfigEspecialista(row){
   const c=row?.v4_config&&typeof row.v4_config==='object'&&!Array.isArray(row.v4_config)?row.v4_config:{};
-  const cfg={...V4_PRECO_INICIAL,...c};
-  // Pre-existing contractual price overrides the default, until administrator sets explicit V4 price.
-  // Custom legacy specialist price is not silently applied to the new V4 price table.
-  // Admin explicitly configures modality prices; defaults remain editable per professional.
-  return configurarModalidades(cfg);
+  const esp=v4PrecosEspecialidade.get(especialidadeOfertaV4(row?.especialidade)||String(row?.especialidade||''))||{};
+  return configurarModalidades({...V4_PRECO_INICIAL,...esp,...(c.precoProprio===true?soPrecos(c):{})});
 }
 function v4ConfigSnapshot(row){const c=row?.v4_preco_config;return configurarModalidades(c&&typeof c==='object'?c:v4ConfigEspecialista(row));}
 function v4TotalPago(ag){const n=Number(ag.v4_total_pago_centavos);return Number.isSafeInteger(n)&&n>0?n:Math.round(Number(ag.valor_cobrado)*100);}
@@ -8858,12 +8872,31 @@ app.get('/api/especialistas/v4/modalidades/:especialistaId', rlGeral, async(req,
 app.put('/api/admin/especialista/:id/v4-config', checkAdmin, async(req,res)=>{
   try{
     const id=idProfissional(req.params.id);if(!id)return res.status(400).json({ok:false,error:'Especialista inválido'});
-    const {chatCentavos,videoCentavos,repassePercentual}=req.body||{};
-    const c=configurarModalidades({chatCentavos,videoCentavos,repassePercentual});
-    const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2 RETURNING id,v4_config`,[JSON.stringify(c),id]);
+    const b=req.body||{};
+    // precoProprio:false volta a seguir a tabela da especialidade.
+    if(b.precoProprio===false){const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||'{"precoProprio":false}'::jsonb WHERE id=$1 RETURNING id,v4_config`,[id]);if(!rows.length)return res.status(404).json({ok:false,error:'Especialista não encontrado'});return res.json({ok:true,config:rows[0].v4_config});}
+    const c=configurarModalidades({...V4_PRECO_INICIAL,...soPrecos(b)});
+    const {rows}=await pool.query(`UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||$1::jsonb WHERE id=$2 RETURNING id,v4_config`,[JSON.stringify({...c,precoProprio:true}),id]);
     if(!rows.length)return res.status(404).json({ok:false,error:'Especialista não encontrado'});
     return res.json({ok:true,config:rows[0].v4_config});
   }catch(e){return res.status(400).json({ok:false,error:'Configuração inválida'});}
+});
+
+// Tabela de preços por especialidade (agendado e imediato, chat e vídeo). Reservas já feitas guardam o próprio snapshot.
+app.get('/api/admin/especialistas/v4/precos', checkAdmin, async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  await v4CarregarPrecosEspecialidade();
+  const especialidades=['psiquiatria','endocrinologia','ginecologia','ortopedia'];
+  return res.json({ok:true,padrao:V4_PRECO_INICIAL,precos:especialidades.map(e=>({especialidade:e,config:configurarModalidades({...V4_PRECO_INICIAL,...(v4PrecosEspecialidade.get(e)||{})}),personalizado:v4PrecosEspecialidade.has(e)}))});
+});
+app.put('/api/admin/especialistas/v4/precos/:especialidade', checkAdmin, async(req,res)=>{
+  try{
+    const e=especialidadeOfertaV4(req.params.especialidade);if(!e)return res.status(400).json({ok:false,error:'Especialidade inválida'});
+    const c=configurarModalidades({...V4_PRECO_INICIAL,...soPrecos(req.body||{})});
+    await pool.query("INSERT INTO v4_precos_especialidade (especialidade,config,atualizado_em) VALUES ($1,$2::jsonb,NOW()) ON CONFLICT (especialidade) DO UPDATE SET config=EXCLUDED.config,atualizado_em=NOW()",[e,JSON.stringify(c)]);
+    v4PrecosEspecialidade.set(e,c);
+    return res.json({ok:true,especialidade:e,config:c});
+  }catch{return res.status(400).json({ok:false,error:'Configuração inválida'});}
 });
 
 // ── ESPECIALISTAS: criar agendamento ─────────────────────────────────────────
@@ -9233,7 +9266,8 @@ async function confirmarOfertaV4(a,r){
   if(r.pedido){const ag=await confirmarEspPorPedidoPagBank(r.pedido);if(ag)await notificarAgendamentoEspecialistaConfirmado(ag.id);}
 }
 const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret:JWT_SECRET,reservarSlotAtomico,
-  slots:m=>filtrarBloqueiosV4(normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:false}),m.v4_config),
+  // Pedidos agendados são de chat: horários marcados só para vídeo não entram aqui.
+  slots:m=>filtrarBloqueiosV4(normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:false}),m.v4_config).filter(x=>modalidadeDoHorario(m.v4_config,x?.iso??x)!=='video'),
   ocupados:async(m,ini,fim)=>listarOcupadosAgenda('especialistas',m.id,ini,fim),
   duracaoMin:ESP_DURACAO_MIN,
   conflito:buscarConflitoAgenda,config:v4ConfigEspecialista,preco:precificarModalidade,
@@ -9245,6 +9279,12 @@ const interpretarAgendaV4=montarInterpretadorAgenda({apiKey:OPENAI_KEY});
 const previewAgendaV4=opts=>previewAssistenteAgenda({...opts,interpretar:interpretarAgendaV4});
 const limiteAssistenteAgendaV4=rateLimit({windowMs:60000,max:8,standardHeaders:true,legacyHeaders:false,message:{ok:false,error:'Aguarde antes de pedir outra interpretação.'}});
 registrarAgendaRealV4(app,{pool,authEspecialista,enabled:v4OfertasEnabled,emailDisponivel:()=>!!process.env.RESEND_API_KEY,previewAssistente:previewAgendaV4,limiteAssistente:limiteAssistenteAgendaV4});
+// Atendimento imediato de especialistas: regras no servidor; pedidos de pacientes só com ESPECIALISTAS_V4_IMEDIATO_PUBLICO=1.
+const v4ImediatoPublico=()=>process.env.ESPECIALISTAS_V4_IMEDIATO_PUBLICO==='1';
+const v4Imediato=registrarImediatoV4(app,{pool,authEspecialista,secret:JWT_SECRET,config:v4ConfigEspecialista,preco:precificarModalidade,enabled:v4OfertasEnabled,publico:v4ImediatoPublico,piloto:id=>String(process.env.ESPECIALISTAS_V4_IMEDIATO_PILOTO||'').split(',').map(x=>Number(x.trim())).includes(id),videoLiberado:v4VideoLiberado,duracaoMin:ESP_DURACAO_MIN,ofertaReservaAtiva,sendMail:enviarAvisoOfertaV4});
+setTimeout(()=>migrarImediato(pool).catch(()=>{}),15000).unref();
+registrarPlanoAgendaV4(app,{pool,authEspecialista,secret:JWT_SECRET,enabled:v4OfertasEnabled,interpretar:montarInterpretadorPlano({apiKey:OPENAI_KEY}),imediato:(id,op)=>v4Imediato.aplicarOperacao(id,op),videoLiberado:v4VideoLiberado,ofertaReservaAtiva,limite:limiteAssistenteAgendaV4});
+setInterval(()=>v4Imediato.varrer().catch(()=>{}),30000).unref();
 const interpretarSandboxV4=montarInterpretadorSandbox({apiKey:OPENAI_KEY});
 const previewSandboxV4=opts=>previewSandboxModalidades({...opts,interpretar:interpretarSandboxV4});
 registrarSandboxAdminV4(app,{pool,checkAdmin,enabled:v4OfertasEnabled,previewAssistente:previewSandboxV4,limiteAssistente:limiteAssistenteAgendaV4});
@@ -9452,7 +9492,7 @@ function v4ValidarUpgrade(ag){
   if(!ag || !ag.v4_preco_config || ag.pagamento_status!=='confirmado' || ag.modalidade!=='chat' || ag.status!=='em_andamento')return {ok:false,error:'Chat não está disponível para migração'};
   if(ag.v4_upgrade_pago_centavos>0||ag.v4_upgrade_status==='pago')return {ok:false,error:'Consulta já migrada'};
   const cfg=v4ConfigSnapshot(ag);
-  const diff=calcularUpgrade({config:cfg,valorPagoCentavos:v4TotalPago(ag)});
+  const diff=calcularUpgrade({config:cfg,valorPagoCentavos:v4TotalPago(ag),tipo:ag.v4_tipo||'agendado'});
   if(!diff||diff<=0)return {ok:false,error:'Valor de migração inválido'};
   return {ok:true,cfg,diff};
 }
