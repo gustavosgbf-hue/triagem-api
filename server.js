@@ -9267,7 +9267,7 @@ async function confirmarOfertaV4(a,r){
   if(r.pedido){const ag=await confirmarEspPorPedidoPagBank(r.pedido);if(ag)await notificarAgendamentoEspecialistaConfirmado(ag.id);}
 }
 // Credenciamento, convite, aceites e onboarding. Registrado antes das rotas de oferta/imediato para exigir o aceite das condições.
-const v4Credenciamento=registrarCredenciamentoV4(app,{pool,checkAdmin,authEspecialista,config:v4ConfigEspecialista,sendMail:enviarAvisoOfertaV4,apiBaseUrl:process.env.API_URL||"https://triagem-api.onrender.com",medicoBloqueado,upload,rlUpload,
+const v4Credenciamento=registrarCredenciamentoV4(app,{pool,checkAdmin,authEspecialista,config:v4ConfigEspecialista,sendMail:enviarAvisoOfertaV4,adminEmail:ADMIN_MEDICO_EMAIL,apiBaseUrl:process.env.API_URL||"https://triagem-api.onrender.com",medicoBloqueado,upload,rlUpload,
   enviarFoto:async({key,body,contentType})=>{await r2.send(new PutObjectCommand({Bucket:process.env.R2_BUCKET_NAME,Key:key,Body:body,ContentType:contentType}));return `${process.env.R2_PUBLIC_URL}/${key}`;},
   videoPublico:v4VideoLiberado,imediatoPublico:()=>process.env.ESPECIALISTAS_V4_IMEDIATO_PUBLICO==='1'});
 const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret:JWT_SECRET,reservarSlotAtomico,
