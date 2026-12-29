@@ -20,7 +20,7 @@ async function fixture({enabled=true,medPatch={},existing=null}={}) {
     if(sql.includes('INSERT INTO especialistas')){
       assert.match(sql,/true,false,'\[\]'::jsonb/);
       assert.equal(a[3],med.senha_hash); assert.equal(a[4],med.crm);
-      {const {contratoConfirmadoEm,...cfg}=JSON.parse(a[12]);assert.deepEqual(cfg,{chatCentavos:11990,videoCentavos:19990,repassePercentual:70});assert.ok(!Number.isNaN(Date.parse(contratoConfirmadoEm)),'contrato confirmado registrado');}
+      {const {contratoConfirmadoEm,...cfg}=JSON.parse(a[12]);assert.deepEqual(cfg,{chatCentavos:11990,videoCentavos:19990,repassePercentual:70,contratoModo:'externo'});assert.ok(!Number.isNaN(Date.parse(contratoConfirmadoEm)),'contrato confirmado registrado');}
       esp={id:2,especialidade:a[7],crm:a[4],uf:a[5],rqe:a[6],email:a[2],ativo:true,visivel:false,v4_origem_medico_id:a[13],v4_config:JSON.parse(a[12])};
       return {rows:[esp]};
     }

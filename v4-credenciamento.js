@@ -4,7 +4,7 @@
 // Nada abre horários nem liga o imediato automaticamente.
 import { createHash } from 'node:crypto';
 import { gerarTokenReset, hashTokenReset, normalizarEmail } from './especialista-senha-reset.js';
-import { htmlConviteEspecialista } from './v4-onboarding-especialista.js';
+import { htmlConviteEspecialista, SOURCE_STATUS } from './v4-onboarding-especialista.js';
 
 const UFS = new Set('AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' '));
 const ESPECIALIDADES = ['psiquiatria', 'endocrinologia', 'ginecologia', 'ortopedia'];
@@ -61,7 +61,7 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
   const ready = () => pronto ||= migrarCredenciamento(pool).catch(e => { pronto = null; throw e; });
   const adm = (req, res, next) => { res.set('Cache-Control', 'no-store'); if (req.query.senha !== undefined) return res.status(403).json({ ok: false, error: 'Acesso negado' }); return checkAdmin(req, res, next); };
   const wrap = fn => async (req, res) => { try { await ready(); await fn(req, res); } catch (e) { if (!e.status) console.warn('[V4-CRED]', e.message); res.status(e.status || 503).json({ ok: false, code: e.code, error: e.status ? e.message : 'Não foi possível concluir. Tente novamente.' }); } };
-  const COLS = "id,nome,nome_exibicao,email,especialidade,crm,uf,rqe,bio,foto_url,ativo,visivel,v4_config,(senha_hash IS NOT NULL) AS tem_acesso,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS verificado_em,v4_convite_criado_em,v4_convite_enviado_em,v4_convite_envios,senha_reset_expira_em";
+  const COLS = "id,nome,nome_exibicao,email,especialidade,crm,uf,rqe,bio,foto_url,ativo,visivel,v4_config,(senha_hash IS NOT NULL) AS tem_acesso,(to_jsonb(especialistas)->>'v4_rqe_verificado_em') AS verificado_em,(to_jsonb(especialistas)->>'v4_origem_medico_id') AS origem_medico_id,v4_convite_criado_em,v4_convite_enviado_em,v4_convite_envios,senha_reset_expira_em";
 
   async function contratoAtual(db = pool) { return (await db.query('SELECT versao,titulo,texto,hash,publicado_em FROM v4_contratos ORDER BY publicado_em DESC LIMIT 1')).rows[0] || null; }
   // Termos que o médico precisa aceitar agora (vazio = em dia).
@@ -152,17 +152,30 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
       // Nunca duplica: mesmo e-mail ou mesmo CRM/UF é o mesmo médico.
       const dup = (await db.query("SELECT id FROM especialistas WHERE (lower(trim(email))=$1 OR (regexp_replace(crm,'^0+','')=$2 AND upper(trim(uf))=$3)) AND ($4::int IS NULL OR id<>$4)", [email, crm, uf, id])).rows;
       if (dup.length) throw fail(409, 'Já existe um cadastro com este e-mail ou CRM (#' + dup[0].id + '). Abra o cadastro existente em vez de criar outro.', 'duplicado');
-      const geral = (await db.query("SELECT id FROM medicos WHERE lower(trim(email))=$1", [email])).rows[0];
-      if (geral) throw fail(409, 'Este e-mail já é de um médico generalista (#' + geral.id + '). Use a vinculação existente.', 'generalista');
-      const extra = { tratamento, modalidades: mods, credenciamento: true, ...(contratoModo ? { contratoModo } : {}), ...(contratoModo === 'externo' ? { contratoConfirmadoEm: b.contrato_assinado_em || new Date(now()).toISOString() } : {}) };
+      const cur = id ? (await db.query(`SELECT ${COLS} FROM especialistas WHERE id=$1 FOR UPDATE`, [id])).rows[0] : null;
+      if (id && !cur) throw fail(404, 'Cadastro não encontrado.');
+      const origemId = cur?.origem_medico_id ? Number(cur.origem_medico_id) : null;
+      // Um vínculo existente compartilha a identidade com o médico de origem, que deve
+      // continuar inativo. Não libera a criação de outro cadastro nem troca de identidade.
+      const gerais = (await db.query("SELECT id,email,crm,uf,status,ativo,status_online FROM medicos WHERE lower(trim(email))=$1 OR id=$2", [email, origemId])).rows;
+      const vinculoValido = origemId && gerais.length === 1 && Number(gerais[0].id) === origemId
+        && gerais[0].status === SOURCE_STATUS && gerais[0].ativo === false && gerais[0].status_online === false
+        && normalizarEmail(gerais[0].email) === email && digits(gerais[0].crm) === crm && String(gerais[0].uf || '').trim().toUpperCase() === uf;
+      if ((gerais.length || origemId) && !vinculoValido) {
+        const geral = gerais[0];
+        throw fail(409, geral ? 'Este e-mail já é de um médico generalista (#' + geral.id + '). Use a vinculação existente.' : 'O médico de origem não corresponde ao vínculo. Revise o cadastro.', 'generalista');
+      }
+      // Vínculos antigos já exigiam contrato assinado; só preenche o modo faltante
+      // quando o admin salva, sem refazer o contrato nem modificar a data registrada.
+      const anterior = cfgDe(cur);
+      const modo = contratoModo || (vinculoValido && anterior.contratoConfirmadoEm && !anterior.contratoModo ? 'externo' : null);
+      const extra = { tratamento, modalidades: mods, credenciamento: true, ...(modo ? { contratoModo: modo } : {}), ...(modo === 'externo' ? { contratoConfirmadoEm: anterior.contratoConfirmadoEm || b.contrato_assinado_em || new Date(now()).toISOString() } : {}) };
       if (preco) { const { configurarModalidades } = await import('./v4-modalidades.js'); Object.assign(extra, configurarModalidades({ chatCentavos: preco.chatCentavos, videoCentavos: preco.videoCentavos, chatImediatoCentavos: preco.chatImediatoCentavos, videoImediatoCentavos: preco.videoImediatoCentavos, repassePercentual: preco.repassePercentual }), { precoProprio: true }); }
       else if (b.preco_proprio === false) extra.precoProprio = false;
       const verificado = b.confirmado_cfm === true;
       if (id) {
-        const cur = (await db.query(`SELECT ${COLS} FROM especialistas WHERE id=$1 FOR UPDATE`, [id])).rows[0];
-        if (!cur) throw fail(404, 'Cadastro não encontrado.');
-        // Depois do acesso criado, e-mail e documentos não mudam por aqui (evita trocar a identidade de quem já entrou).
-        if (cur.tem_acesso && (normalizarEmail(cur.email) !== email || digits(cur.crm) !== crm || cur.uf !== uf || (cur.rqe && digits(cur.rqe) !== rqe) || cur.especialidade !== esp)) throw fail(409, 'Este médico já tem acesso. E-mail, CRM, RQE e especialidade só mudam com conferência manual.', 'identidade');
+        // Depois do acesso criado ou vínculo, e-mail e documentos não mudam por aqui.
+        if ((cur.tem_acesso || origemId) && (normalizarEmail(cur.email) !== email || digits(cur.crm) !== crm || cur.uf !== uf || (cur.rqe && digits(cur.rqe) !== rqe) || cur.especialidade !== esp)) throw fail(409, 'Este médico já tem acesso. E-mail, CRM, RQE e especialidade só mudam com conferência manual.', 'identidade');
         row = (await db.query(`UPDATE especialistas SET nome=$2,nome_exibicao=$3,email=$4,crm=$5,uf=$6,rqe=$7,especialidade=$8,bio=$9,
           v4_config=COALESCE(v4_config,'{}'::jsonb)||$10::jsonb${verificado ? ",v4_rqe_verificado_em=COALESCE(v4_rqe_verificado_em,NOW())" : ''} WHERE id=$1 RETURNING ${COLS}`,
           [id, nome, nomeExib, email, crm, uf, rqe, esp, bio, JSON.stringify(extra)])).rows[0];

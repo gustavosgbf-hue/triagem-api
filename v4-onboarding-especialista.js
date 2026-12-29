@@ -5,7 +5,7 @@ const UFS = new Set('AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN
 // Referência histórica gravada no convite; o preço cobrado vem da tabela da especialidade (ou de preço próprio definido no admin).
 const PREF_CONFIG = Object.freeze((({chatCentavos,videoCentavos,repassePercentual})=>({chatCentavos,videoCentavos,repassePercentual}))(configurarModalidades({chatCentavos:11990,videoCentavos:19990,repassePercentual:70})));
 const PUBLIC_COLUMNS = 'id, especialidade, crm, uf, rqe, ativo, visivel, v4_origem_medico_id, v4_config';
-const SOURCE_STATUS = 'vinculado_v4_especialista';
+export const SOURCE_STATUS = 'vinculado_v4_especialista';
 const normalizeDigits = x => typeof x === 'string' && /^\d{1,12}$/.test(x.trim()) ? x.trim().replace(/^0+(?=\d)/,'') : null;
 
 export function validarVinculoV4(idRaw, body) {
@@ -153,7 +153,7 @@ export function registrarOnboardingEspecialistaV4(app,{pool,checkAdmin,medicoBlo
         RETURNING ${PUBLIC_COLUMNS}`,
         [med.nome,med.nome_exibicao||med.nome,email,med.senha_hash,med.crm,data.uf,data.rqe,data.especialidade,
          PREF_CONFIG.chatCentavos/100,!!med.precisa_trocar_senha,med.cpf_medico||null,med.data_nascimento_medico||null,
-         JSON.stringify({...PREF_CONFIG,contratoConfirmadoEm:new Date().toISOString()}),data.id])).rows[0];
+         JSON.stringify({...PREF_CONFIG,contratoModo:'externo',contratoConfirmadoEm:new Date().toISOString()}),data.id])).rows[0];
       await client.query(`UPDATE medicos SET ativo=false,status_online=false,status=$2 WHERE id=$1`,[data.id,SOURCE_STATUS]);
       await client.query('COMMIT'); inTransaction=false;
       return res.json({ok:true,especialista:esp,ja_vinculado:false});
