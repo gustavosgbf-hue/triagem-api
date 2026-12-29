@@ -372,7 +372,7 @@ async function main() {
 
   console.log('\n11. Credenciamento, convite, aceites e onboarding');
   const para = a => emails.filter(e => JSON.stringify(e.to).includes(a));
-  const base11 = { nome: 'Augusto Teste Homologação', tratamento: 'dr', email: 'augusto@homolog.local', especialidade: 'psiquiatria', crm: '95409', uf: 'MA', rqe: '92351', bio: 'Psiquiatra com foco em ansiedade e depressão.', modalidades: ['chat'], contrato_modo: 'externo' };
+  const base11 = { nome: 'Augusto Teste Homologação', tratamento: 'dr', email: 'augusto@homolog.local', especialidade: 'psiquiatria', crm: '95409', uf: 'MA', rqe: '92351', bio: 'Psiquiatra com foco em ansiedade e depressão.', modalidades: ['chat'], contrato_modo: 'externo', contrato_assinado_em: '2026-12-01' };
   const rasc = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: base11 });
   check(rasc.status === 200 && rasc.d.especialista.status === 'rascunho' && para('augusto@homolog.local').length === 0, 'rascunho salvo sem enviar nada', JSON.stringify(rasc.d).slice(0, 200));
   const idA = rasc.d.especialista.id;
@@ -380,6 +380,12 @@ async function main() {
   const dupE = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, crm: '95410' } });
   const dupC = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, email: 'outro@homolog.local' } });
   check(dupE.status === 409 && dupC.status === 409, 'mesmo e-mail ou mesmo CRM não cria outro cadastro');
+  await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, id: idA, contrato_assinado_em: undefined } });
+  const [cfgSem] = await q('SELECT v4_config FROM especialistas WHERE id=$1', [idA]);
+  check(!cfgSem.v4_config.contratoAssinadoEm && !cfgSem.v4_config.contratoConfirmadoEm, 'sem data informada, nenhuma data de contrato é gravada');
+  const semData = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, id: idA, contrato_assinado_em: undefined, confirmado_cfm: true, concluir: true } });
+  check(semData.status === 400 && /data de assinatura/.test(semData.d.error), 'sem a data real do contrato, não conclui (nada presumido)', JSON.stringify(semData.d));
+  await q("UPDATE especialistas SET v4_rqe_verificado_em=NULL WHERE id=$1", [idA]);
   const inc = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, id: idA, concluir: true } });
   check(inc.status === 400 && /CFM/.test(inc.d.error), 'não conclui sem a conferência no CFM', JSON.stringify(inc.d));
   const conc = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, id: idA, confirmado_cfm: true, concluir: true } });
@@ -407,6 +413,7 @@ async function main() {
   check(ob.d.mostrar && !ob.d.concluido && ob.d.aceites_pendentes.map(p => p.tipo).join() === 'comercial', 'primeiro acesso: onboarding e aceite comercial (contrato já assinado)', JSON.stringify(ob.d.aceites_pendentes?.map(p => p.tipo)));
   check(ob.d.valores.length === 2 && ob.d.valores[0].honorarios === 8393 && ob.d.valores[1].honorarios === 9093 && ob.d.disponivel.video === false, 'valores e honorários só das modalidades dele (chat)', JSON.stringify(ob.d.valores));
   check(/R\$ 119,90/.test(ob.d.aceites_pendentes[0].conteudo) && /honorários de R\$ 83,93/.test(ob.d.aceites_pendentes[0].conteudo), 'condições trazem valores por modalidade');
+  check(/taxas de processamento dos pagamentos são de responsabilidade da contratante/.test(ob.d.aceites_pendentes[0].conteudo), 'condições: taxas de processamento por conta da contratante');
   const pedA = await pedir('Paciente Augusto', 'pacaug@homolog.local');
   await call('PATCH', '/api/especialista/v4/agenda', { token: tA, body: { acao: 'adicionar', horarios: [new Date(Math.ceil((Date.now() + 3 * 3600e3) / 1800e3) * 1800e3).toISOString()] } });
   const solA = await call('GET', '/api/especialista/v4/solicitacoes', { token: tA });

@@ -9156,7 +9156,7 @@ app.patch('/api/admin/especialistas/:id/visivel', checkAdmin, async (req, res) =
       `UPDATE especialistas SET visivel = $2
         WHERE id = $1 AND ($2 = false OR (ativo = true AND senha_hash IS NOT NULL
           AND (to_jsonb(especialistas)->>'v4_rqe_verificado_em') IS NOT NULL
-          AND (v4_config->>'contratoConfirmadoEm' IS NOT NULL OR (to_jsonb(especialistas)->>'v4_convite_criado_em') IS NOT NULL)))
+          AND (v4_config->>'contratoConfirmadoEm' IS NOT NULL OR v4_config->>'contratoAssinadoEm' IS NOT NULL OR (to_jsonb(especialistas)->>'v4_convite_criado_em') IS NOT NULL)))
         RETURNING id, visivel, (senha_hash IS NOT NULL) AS credencial`, [id, visivel]);
     // Aparecer no site exige: credenciado (RQE verificado), contrato confirmado no convite e senha já criada.
     // "No site" não liga atendimento imediato: isso é a disponibilidade do próprio médico.
