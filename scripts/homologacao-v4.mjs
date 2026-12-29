@@ -31,6 +31,8 @@ const pagbank = http.createServer((req, res) => {
     json(404, {});
   });
 });
+const emails = [];
+const resend = http.createServer((req, res) => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { emails.push(JSON.parse(b)); } catch {} res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id: 'em_' + emails.length })); }); });
 const pagar = id => { const o = pedidos.get(id); o.status = 'PAID'; o.charges = [{ status: 'PAID', amount: { value: o.qr_codes[0].amount.value } }]; };
 
 async function call(method, path, { token, body, admin } = {}) {
@@ -44,6 +46,9 @@ const q = (sql, p) => pool.query(sql, p).then(r => r.rows);
 
 async function main() {
   await new Promise(r => pagbank.listen(18090, '127.0.0.1', r));
+  await new Promise(r => resend.listen(18091, '127.0.0.1', r));
+  await q("DELETE FROM v4_aceites WHERE especialista_id IN (SELECT id FROM especialistas WHERE email LIKE '%@homolog.local')").catch(() => {});
+  await q("DELETE FROM v4_contratos WHERE versao LIKE 'homolog%'").catch(() => {});
   console.log('\nPreparando médico e paciente fictícios');
   await q("DELETE FROM agendamentos_especialistas WHERE especialista_id IN (SELECT id FROM especialistas WHERE email LIKE '%@homolog.local')");
   await q("DELETE FROM especialistas WHERE email LIKE '%@homolog.local'");
@@ -61,6 +66,9 @@ async function main() {
   const tMed = jwt.sign({ id: med.id, tipo: 'especialista' }, SEC, { expiresIn: '1h' });
   const tMed2 = jwt.sign({ id: med2.id, tipo: 'especialista' }, SEC, { expiresIn: '1h' });
 
+  // Médicos de teste aceitam as condições comerciais pelo mesmo caminho do painel.
+  const aceitarCondicoes = async (t, nome) => { const o = await call('GET', '/api/especialista/v4/onboarding', { token: t }); for (const p of o.d.aceites_pendentes || []) await call('POST', '/api/especialista/v4/aceites', { token: t, body: { tipo: p.tipo, hash: p.hash, nome, concordo: true } }); };
+  await aceitarCondicoes(tMed, 'Médica Teste Homologação'); await aceitarCondicoes(tMed2, 'Médico Teste Dois');
   const pedir = async (nome, contato) => {
     const id = randomUUID();
     const r = await call('POST', '/api/especialistas/solicitacoes', { body: { request_id: id, especialidade: 'psiquiatria', modalidade: 'chat', nome, contato, preferencia: 'qualquer', consentimento: true } });
@@ -238,6 +246,7 @@ async function main() {
   const novoMed = async (n) => { const [r] = await q(`INSERT INTO especialistas (nome,nome_exibicao,email,crm,uf,rqe,especialidade,valor_consulta,ativo,visivel,disponibilidade,v4_config,v4_rqe_verificado_em,v4_convite_criado_em,senha_hash,precisa_trocar_senha)
     VALUES ($1,$1,$2,$3,'MA',$3,'psiquiatria',119.90,true,true,'[]'::jsonb,'{}'::jsonb,NOW(),NOW(),'homolog',false) RETURNING id`, ['Médico Imediato ' + n, 'imediato' + n + '@homolog.local', String(90000 + n)]); return { id: r.id, t: jwt.sign({ id: r.id, tipo: 'especialista' }, SEC, { expiresIn: '1h' }) }; };
   const m3 = await novoMed(3), m4 = await novoMed(4), m5 = await novoMed(5);
+  for (const [mm, n] of [[m3, 3], [m4, 4], [m5, 5]]) await aceitarCondicoes(mm.t, 'Médico Imediato ' + n);
   let disp = await call('GET', '/api/especialistas/v4/imediato/disponibilidade?especialidade=psiquiatria');
   check(disp.d.disponivel?.chat === false, 'sem médico no imediato, paciente vê indisponível', JSON.stringify(disp.d));
   const semMed = await call('POST', '/api/especialistas/v4/imediato/pedidos', { body: { request_id: randomUUID(), especialidade: 'psiquiatria', modalidade: 'chat', nome: 'Paciente Sem Medico', contato: 'semmedico@homolog.local', consentimento: true } });
@@ -360,7 +369,106 @@ async function main() {
   const [marc] = await q("SELECT status FROM agendamentos_especialistas WHERE paciente_email='marcado@homolog.local'");
   check(marc.status === 'confirmado', 'consulta confirmada não é cancelada ao fechar o dia');
   await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatImediatoCentavos: 12990 } });
+
+  console.log('\n11. Credenciamento, convite, aceites e onboarding');
+  const para = a => emails.filter(e => JSON.stringify(e.to).includes(a));
+  const base11 = { nome: 'Augusto Teste Homologação', tratamento: 'dr', email: 'augusto@homolog.local', especialidade: 'psiquiatria', crm: '95409', uf: 'MA', rqe: '92351', bio: 'Psiquiatra com foco em ansiedade e depressão.', modalidades: ['chat'], contrato_modo: 'externo' };
+  const rasc = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: base11 });
+  check(rasc.status === 200 && rasc.d.especialista.status === 'rascunho' && para('augusto@homolog.local').length === 0, 'rascunho salvo sem enviar nada', JSON.stringify(rasc.d).slice(0, 200));
+  const idA = rasc.d.especialista.id;
+  check(rasc.d.especialista.nome_exibicao === 'Dr. Augusto Teste', 'nome de exibição sugerido com o tratamento');
+  const dupE = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, crm: '95410' } });
+  const dupC = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, email: 'outro@homolog.local' } });
+  check(dupE.status === 409 && dupC.status === 409, 'mesmo e-mail ou mesmo CRM não cria outro cadastro');
+  const inc = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, id: idA, concluir: true } });
+  check(inc.status === 400 && /CFM/.test(inc.d.error), 'não conclui sem a conferência no CFM', JSON.stringify(inc.d));
+  const conc = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, id: idA, confirmado_cfm: true, concluir: true } });
+  check(conc.d.convite?.enviado === true && conc.d.especialista.status === 'convidado' && para('augusto@homolog.local').length === 1, 'concluir dispara o convite automaticamente', JSON.stringify(conc.d.convite));
+  const html = para('augusto@homolog.local')[0]?.html || '';
+  check(/Dr\. Augusto Teste/.test(html) && /o senhor/.test(html) && /confirme as condições comerciais/.test(html) && /3 dias/.test(html), 'e-mail personalizado (tratamento, condições, validade)');
+  const tokenSenha = (html.match(/redefinir-senha#token=([A-Za-z0-9_-]+)/) || [])[1];
+  check(!!tokenSenha, 'link individual de criação de senha no e-mail');
+  const r2x = await call('POST', `/api/admin/especialistas/${idA}/v4/convite`, { admin: true, body: { reenviar: true } });
+  check(r2x.status === 429 && para('augusto@homolog.local').length === 1, 'reenvio imediato é barrado (sem duplicidade)');
+  await q("UPDATE especialistas SET v4_convite_enviado_em=NOW()-INTERVAL '3 minutes',senha_reset_solicitado_em=NOW()-INTERVAL '3 minutes' WHERE id=$1", [idA]);
+  const r3x = await call('POST', `/api/admin/especialistas/${idA}/v4/convite`, { admin: true, body: {} });
+  check(r3x.status === 409 && r3x.d.code === 'convite_valido', 'convite ainda válido: pede confirmação de reenvio');
+  const r4x = await call('POST', `/api/admin/especialistas/${idA}/v4/convite`, { admin: true, body: { reenviar: true } });
+  check(r4x.status === 200 && para('augusto@homolog.local').length === 2 && r4x.d.especialista.convite.envios === 2, 'reenvio manual funciona e conta os envios');
+  const tokenNovo = (para('augusto@homolog.local')[1]?.html.match(/redefinir-senha#token=([A-Za-z0-9_-]+)/) || [])[1];
+  const velho = await call('POST', '/api/especialista/redefinir-senha', { body: { token: tokenSenha, novaSenha: 'SenhaForte#2027', confirmarSenha: 'SenhaForte#2027' } });
+  check(velho.status >= 400, 'link antigo deixa de valer após o reenvio');
+  const def = await call('POST', '/api/especialista/redefinir-senha', { body: { token: tokenNovo, novaSenha: 'SenhaForte#2027', confirmarSenha: 'SenhaForte#2027' } });
+  check(def.status === 200, 'médico cria a senha pelo link', JSON.stringify(def.d));
+  const jaTem = await call('POST', `/api/admin/especialistas/${idA}/v4/convite`, { admin: true, body: { reenviar: true } });
+  check(jaTem.status === 409 && jaTem.d.code === 'ja_tem_acesso' && para('augusto@homolog.local').length === 2, 'quem já tem acesso não recebe outro convite');
+  const tA = jwt.sign({ id: idA, tipo: 'especialista' }, SEC, { expiresIn: '1h' });
+  let ob = await call('GET', '/api/especialista/v4/onboarding', { token: tA });
+  check(ob.d.mostrar && !ob.d.concluido && ob.d.aceites_pendentes.map(p => p.tipo).join() === 'comercial', 'primeiro acesso: onboarding e aceite comercial (contrato já assinado)', JSON.stringify(ob.d.aceites_pendentes?.map(p => p.tipo)));
+  check(ob.d.valores.length === 2 && ob.d.valores[0].honorarios === 8393 && ob.d.valores[1].honorarios === 9093 && ob.d.disponivel.video === false, 'valores e honorários só das modalidades dele (chat)', JSON.stringify(ob.d.valores));
+  check(/R\$ 119,90/.test(ob.d.aceites_pendentes[0].conteudo) && /honorários de R\$ 83,93/.test(ob.d.aceites_pendentes[0].conteudo), 'condições trazem valores por modalidade');
+  const pedA = await pedir('Paciente Augusto', 'pacaug@homolog.local');
+  await call('PATCH', '/api/especialista/v4/agenda', { token: tA, body: { acao: 'adicionar', horarios: [new Date(Math.ceil((Date.now() + 3 * 3600e3) / 1800e3) * 1800e3).toISOString()] } });
+  const solA = await call('GET', '/api/especialista/v4/solicitacoes', { token: tA });
+  const bloq = await call('POST', `/api/especialista/v4/solicitacoes/${pedA.id}/aceitar`, { token: tA, body: { horario: solA.d.slots?.[0] } });
+  check(bloq.status === 409 && bloq.d.code === 'aceite_pendente', 'sem aceite, não oferece horário');
+  check((await call('POST', '/api/especialista/v4/imediato', { token: tA, body: { acao: 'ativar' } })).d.code === 'aceite_pendente', 'sem aceite, não liga o imediato');
+  const p0 = ob.d.aceites_pendentes[0];
+  check((await call('POST', '/api/especialista/v4/aceites', { token: tA, body: { tipo: 'comercial', hash: 'x'.repeat(64), nome: 'Augusto Teste Homologação', concordo: true } })).d.code === 'versao_mudou', 'aceite de versão diferente é recusado');
+  check((await call('POST', '/api/especialista/v4/aceites', { token: tA, body: { tipo: 'comercial', hash: p0.hash, nome: 'Fulano', concordo: true } })).d.code === 'nome', 'exige o nome completo digitado');
+  const ac = await call('POST', '/api/especialista/v4/aceites', { token: tA, body: { tipo: 'comercial', hash: p0.hash, nome: 'Augusto Teste Homologação', concordo: true } });
+  check(ac.status === 200, 'aceite registrado');
+  const ev = await call('GET', `/api/admin/especialistas/${idA}/v4/aceites`, { admin: true });
+  check(ev.d.aceites?.[0]?.hash === p0.hash && ev.d.aceites[0].nome_confirmado && ev.d.aceites[0].aceito_em && ev.d.aceites[0].user_agent && ev.d.aceites[0].condicoes?.chatCentavos === 11990, 'evidência: texto, hash, nome, data, navegador e valores', JSON.stringify(ev.d.aceites?.[0]).slice(0, 200));
+  check((await call('PATCH', '/api/especialista/v4/perfil', { token: tA, body: { bio: 'Me chame em fulano@x.com' } })).status === 400, 'apresentação sem contatos');
+  check((await call('PATCH', '/api/especialista/v4/perfil', { token: tA, body: { bio: 'Psiquiatra. Atendo adultos.' } })).status === 200, 'médico revisa a apresentação');
+  check((await call('POST', '/api/especialista/v4/onboarding/concluir', { token: tA })).status === 200, 'conclui o onboarding');
+  ob = await call('GET', '/api/especialista/v4/onboarding', { token: tA });
+  const [ag0] = await q('SELECT disponibilidade,v4_imediato_ate FROM especialistas WHERE id=$1', [idA]);
+  check(!ob.d.mostrar && ag0.v4_imediato_ate === null && ag0.disponibilidade.length === 1, 'nada abre sozinho: imediato desligado e agenda só com o que ele abriu', JSON.stringify(ag0));
+  check((await call('POST', `/api/especialista/v4/solicitacoes/${pedA.id}/aceitar`, { token: tA, body: { horario: solA.d.slots?.[0] } })).status === 200, 'depois do aceite, oferece normalmente');
+  const [agConf] = await q("SELECT id FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1", [pedA.id]);
+  await q("UPDATE agendamentos_especialistas SET pagamento_status='confirmado',status='confirmado' WHERE id=$1", [agConf.id]);
+  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 12990 } });
+  ob = await call('GET', '/api/especialista/v4/onboarding', { token: tA });
+  check(ob.d.mostrar && ob.d.so_aceite && /R\$ 129,90/.test(ob.d.aceites_pendentes[0]?.conteudo), 'mudança de preço: novo aceite aparece no painel');
+  const [agConf2] = await q('SELECT status,valor_cobrado FROM agendamentos_especialistas WHERE id=$1', [agConf.id]);
+  check(agConf2.status === 'confirmado' && Number(agConf2.valor_cobrado) === 119.9, 'consulta confirmada mantém valor e status');
+  // Consulta confirmada antes da mudança: o upgrade segue os valores da reserva (diferença R$ 80,00, não R$ 90,00).
+  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990, videoCentavos: 20990 } });
+  await q("UPDATE agendamentos_especialistas SET status='em_andamento',v4_iniciado_em=NOW()-INTERVAL '9 minutes',horario_agendado=NOW()-INTERVAL '10 minutes' WHERE id=$1", [agConf.id]);
+  const [pacConf] = await q('SELECT paciente_id FROM agendamentos_especialistas WHERE id=$1', [agConf.id]);
+  if (!pacConf.paciente_id) { const [pp] = await q("INSERT INTO pacientes (nome,email) VALUES ('Paciente Augusto','pacaug@homolog.local') RETURNING id"); await q('UPDATE agendamentos_especialistas SET paciente_id=$2 WHERE id=$1', [agConf.id, pp.id]); pacConf.paciente_id = pp.id; }
+  const stConf = await call('GET', `/api/especialista/v4/consulta/${agConf.id}/upgrade/status`, { token: jwt.sign({ id: pacConf.paciente_id, tipo: 'paciente' }, SEC, { expiresIn: '1h' }) });
+  check(stConf.d.diferenca_centavos === 8000, 'aumento posterior do vídeo não muda o upgrade de consulta já confirmada', JSON.stringify(stConf.d));
+  const meus = await call('GET', '/api/especialista/v4/aceites', { token: tA });
+  check(meus.d.aceites?.length === 1 && /quinzenalmente/.test(meus.d.aceites[0].conteudo), 'médico consulta o que aceitou (com repasse quinzenal)');
+  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990, videoCentavos: 19990 } });
+  ob = await call('GET', '/api/especialista/v4/onboarding', { token: tA });
+  check(!ob.d.mostrar, 'voltando ao valor aceito, nada pendente');
+  // contrato eletrônico (futuros credenciamentos)
+  const el = await call('POST', '/api/admin/especialistas/v4/credenciamento', { admin: true, body: { ...base11, nome: 'Beatriz Teste Eletronico', tratamento: 'dra', email: 'beatriz@homolog.local', crm: '95411', rqe: '92352', contrato_modo: 'eletronico', modalidades: ['chat', 'video'], confirmado_cfm: true, concluir: true } });
+  const idB = el.d.especialista.id;
+  check(el.d.convite?.enviado && /aceite o contrato/.test(para('beatriz@homolog.local')[0]?.html) && /a senhora/.test(para('beatriz@homolog.local')[0]?.html), 'convite do contrato eletrônico');
+  await q("UPDATE especialistas SET senha_hash='homolog' WHERE id=$1", [idB]);
+  const tB = jwt.sign({ id: idB, tipo: 'especialista' }, SEC, { expiresIn: '1h' });
+  ob = await call('GET', '/api/especialista/v4/onboarding', { token: tB });
+  check(ob.d.aceites_pendentes.some(p => p.tipo === 'contrato' && p.indisponivel), 'sem contrato publicado, fica pendente (não deixa atender)');
+  check(ob.d.valores.length === 4 && ob.d.disponivel.video === true, 'médico com vídeo vê as quatro modalidades', JSON.stringify(ob.d.disponivel));
+  const texto = 'CONTRATO DE TESTE DA HOMOLOGAÇÃO. '.repeat(10).trim();
+  check((await call('PUT', '/api/admin/especialistas/v4/contrato', { admin: true, body: { versao: 'homolog-1', texto } })).status === 200, 'admin publica a versão do contrato');
+  check((await call('PUT', '/api/admin/especialistas/v4/contrato', { admin: true, body: { versao: 'homolog-1', texto } })).status === 409, 'versão publicada não é sobrescrita');
+  ob = await call('GET', '/api/especialista/v4/onboarding', { token: tB });
+  const ct = ob.d.aceites_pendentes.find(p => p.tipo === 'contrato');
+  check(ct?.versao === 'homolog-1' && ct.conteudo === texto, 'médico vê o contrato integral para aceitar');
+  for (const p of ob.d.aceites_pendentes) await call('POST', '/api/especialista/v4/aceites', { token: tB, body: { tipo: p.tipo, hash: p.hash, nome: 'Beatriz Teste Eletronico', concordo: true } });
+  ob = await call('GET', '/api/especialista/v4/onboarding', { token: tB });
+  check(ob.d.aceites_pendentes.length === 0, 'contrato e condições aceitos');
+  const listaCred = await call('GET', '/api/admin/especialistas/v4/credenciamento', { admin: true });
+  const la = listaCred.d.especialistas?.find(e => e.id === idA);
+  check(la?.status === 'ativo' && la.convite.envios === 2, 'admin acompanha o status de cada credenciamento', JSON.stringify(la).slice(0, 200));
+  await q("DELETE FROM v4_contratos WHERE versao LIKE 'homolog%'");
   console.log(`\nResultado: ${ok} aprovados, ${falhas} reprovados`);
-  pagbank.close(); await pool.end(); process.exit(falhas ? 1 : 0);
+  pagbank.close(); resend.close(); await pool.end(); process.exit(falhas ? 1 : 0);
 }
 main().catch(e => { console.error('Falha na homologação:', e); process.exit(1); });

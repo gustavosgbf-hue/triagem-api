@@ -7,6 +7,7 @@ import { registrarSandboxAdminV4 } from './v4-admin-sandbox.js';
 import { registrarCatalogoV4, validarDestinoV4 } from './v4-catalogo.js';
 import { consultarVitrineEspecialistas, registrarVitrineEspecialistas } from './vitrine-especialistas.js';
 import { registrarImediatoV4, migrarImediato } from "./v4-imediato.js";
+import { registrarCredenciamentoV4 } from "./v4-credenciamento.js";
 import { registrarPlanoAgendaV4, montarInterpretadorPlano, modalidadeDoHorario } from "./v4-agenda-plano.js";
 import { registrarAgendaRealV4, filtrarBloqueiosV4, preferenciasV4, avisarConfirmacaoMedicoV4 } from './v4-agenda-real.js';
 import { criarGatewayOfertaV4 } from './v4-gateway-ofertas.js';
@@ -9251,7 +9252,7 @@ const assinarAnexosV4=(rows,id)=>anexosV4Assinados(rows,id,JWT_SECRET,process.en
 registrarAnexosV4(app,{pool,secret:JWT_SECRET});
 async function enviarAvisoOfertaV4({to,subject,html,key}){
   if(!process.env.RESEND_API_KEY)return false;
-  const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+process.env.RESEND_API_KEY,'Idempotency-Key':key},body:JSON.stringify({from:'ConsultaJá24h <contato@consultaja24h.com.br>',to:[to],subject,html}),signal:AbortSignal.timeout(8000)});
+  const r=await fetch(process.env.RESEND_API_URL||'https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+process.env.RESEND_API_KEY,'Idempotency-Key':key},body:JSON.stringify({from:'ConsultaJá24h <contato@consultaja24h.com.br>',to:[to],subject,html}),signal:AbortSignal.timeout(8000)});
   return r.ok&&!!(await r.json()).id;
 }
 async function notificarNovaSolicitacaoV4({id,especialidade,modalidade,especialista_id}){
@@ -9265,6 +9266,10 @@ async function confirmarOfertaV4(a,r){
   if(r.session)return confirmarStripeAgendamento(r.session);
   if(r.pedido){const ag=await confirmarEspPorPedidoPagBank(r.pedido);if(ag)await notificarAgendamentoEspecialistaConfirmado(ag.id);}
 }
+// Credenciamento, convite, aceites e onboarding. Registrado antes das rotas de oferta/imediato para exigir o aceite das condições.
+const v4Credenciamento=registrarCredenciamentoV4(app,{pool,checkAdmin,authEspecialista,config:v4ConfigEspecialista,sendMail:enviarAvisoOfertaV4,apiBaseUrl:process.env.API_URL||"https://triagem-api.onrender.com",medicoBloqueado,upload,rlUpload,
+  enviarFoto:async({key,body,contentType})=>{await r2.send(new PutObjectCommand({Bucket:process.env.R2_BUCKET_NAME,Key:key,Body:body,ContentType:contentType}));return `${process.env.R2_PUBLIC_URL}/${key}`;},
+  videoPublico:v4VideoLiberado,imediatoPublico:()=>process.env.ESPECIALISTAS_V4_IMEDIATO_PUBLICO==='1'});
 const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret:JWT_SECRET,reservarSlotAtomico,
   // Pedidos agendados são de chat: horários marcados só para vídeo não entram aqui.
   slots:m=>filtrarBloqueiosV4(normalizarDisponibilidadeEspecialista(m.disponibilidade,{recorrenteSemanal:false}),m.v4_config).filter(x=>modalidadeDoHorario(m.v4_config,x?.iso??x)!=='video'),
