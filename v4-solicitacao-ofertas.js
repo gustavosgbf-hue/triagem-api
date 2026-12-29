@@ -46,6 +46,42 @@ export async function migrarOfertas(db){
 }
 
 /** Offer holds the canonical appointment; only a verified provider confirmation enables care. */
+const reaisC=c=>'R$ '+(c/100).toFixed(2).replace('.',',');
+const horaBR=iso=>new Date(iso).toLocaleTimeString('pt-BR',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit'});
+const diaBR=iso=>new Date(iso).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo',weekday:'long',day:'2-digit',month:'2-digit'});
+const ESP_NOME={psiquiatria:'Psiquiatria',endocrinologia:'Endocrinologia',ginecologia:'Ginecologia',ortopedia:'Ortopedia'};
+export function textoWhatsapp({primeiro,medico,valor,url}){
+  return `Olá${primeiro?', '+primeiro:''}! Aqui é da ConsultaJá24h. ${medico.nome} (${ESP_NOME[medico.especialidade]||medico.especialidade}, CRM-${medico.uf} ${medico.crm}, RQE ${medico.rqe}) abriu horários para consulta por chat, no valor de ${reaisC(valor)}. Escolha o seu horário por este link pessoal: ${url}\nO horário só fica confirmado após o pagamento.`;
+}
+export function htmlConvite({primeiro,medico,valor,horarios,url,copia=false}){
+  const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const ini=e(String(medico.nome||'').replace(/^Dra?\.?\s*/i,'').split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase());
+  const dias=[...new Set(horarios.map(h=>diaBR(h.iso)))];
+  const chips=dias.map(d=>`<p style="margin:14px 0 6px;font-size:13px;color:#5d6d65;text-transform:none">${e(d.charAt(0).toUpperCase()+d.slice(1))}</p><div>${horarios.filter(h=>diaBR(h.iso)===d).map(h=>`<span style="display:inline-block;margin:0 6px 6px 0;padding:7px 12px;border-radius:10px;background:#eef6f1;color:#1f6e4d;font-weight:600;font-size:14px">${e(horaBR(h.iso))}</span>`).join('')}</div>`).join('');
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"></head>
+<body style="margin:0;background:#f2f5f2;font-family:Outfit,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#14241c">
+<div style="display:none;max-height:0;overflow:hidden">${e(medico.nome)} abriu horários para você. Escolha o seu.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f5f2"><tr><td align="center" style="padding:28px 14px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px">
+<tr><td style="padding:0 6px 18px;font-size:21px;font-weight:600;letter-spacing:-.5px">Consulta<span style="color:#22b573">Já</span><span style="color:#5d6d65;font-weight:400">24h</span></td></tr>
+${copia?'<tr><td style="padding:0 6px 12px;font-size:13px;color:#8a5d0c">Cópia de conferência. O link abaixo só mostra a página; a escolha fica desativada.</td></tr>':''}
+<tr><td style="background:#ffffff;border-radius:24px;padding:28px 24px">
+<p style="margin:0 0 6px;font-size:15px;color:#5d6d65">Olá${primeiro?', '+e(primeiro):''}</p>
+<h1 style="margin:0 0 18px;font-size:24px;line-height:1.2;font-weight:600;letter-spacing:-.5px">Seu especialista abriu horários para você</h1>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef6f1;border-radius:18px"><tr><td style="padding:16px">
+<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+<td style="width:52px;vertical-align:middle">${medico.foto_url?`<img src="${e(medico.foto_url)}" width="48" height="48" alt="" style="display:block;border-radius:50%;object-fit:cover">`:`<div style="width:48px;height:48px;border-radius:50%;background:#d6ebde;color:#1f6e4d;font-weight:600;font-size:16px;line-height:48px;text-align:center">${ini}</div>`}</td>
+<td style="padding-left:12px;vertical-align:middle"><div style="font-size:16px;font-weight:600">${e(medico.nome)}</div><div style="font-size:13px;color:#5d6d65">${e(ESP_NOME[medico.especialidade]||medico.especialidade)} · CRM-${e(medico.uf)} ${e(medico.crm)} · RQE ${e(medico.rqe)}</div><div style="font-size:12px;color:#1f6e4d;margin-top:3px">Registro verificado no CFM</div></td>
+</tr></table></td></tr></table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px"><tr><td style="font-size:14px;color:#5d6d65">Consulta por chat</td><td align="right" style="font-size:18px;font-weight:600">${reaisC(valor)}</td></tr></table>
+${chips?`<div style="margin-top:8px">${chips}</div>`:''}
+<p style="margin:14px 0 0;font-size:13px;color:#5d6d65">Horários de Brasília. Quem pagar primeiro garante o horário.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:22px"><tr><td align="center" style="border-radius:14px;background:#1f6e4d"><a href="${e(url)}" style="display:block;padding:15px 18px;color:#f3fbf6;font-size:16px;font-weight:600;text-decoration:none">Escolher meu horário</a></td></tr></table>
+<p style="margin:16px 0 0;font-size:13px;line-height:1.5;color:#5d6d65">O link é pessoal. Ao escolher, o horário fica reservado por 15 minutos para o pagamento por Pix ou cartão. A consulta só é confirmada após o pagamento.</p>
+</td></tr>
+<tr><td style="padding:16px 6px;font-size:12px;color:#7a8a82;line-height:1.5">Você recebeu este e-mail porque pediu atendimento com especialista na ConsultaJá24h. Se não foi você, ignore esta mensagem.</td></tr>
+</table></td></tr></table></body></html>`;
+}
 export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret,reservarSlotAtomico,slots,ocupados,duracaoMin=60,conflito,config,preco,sendMail,gateway,confirmar,enabled=()=>false,now=Date.now,limiter}){
   const noStore=(req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');if(!enabled())return res.status(404).json({ok:false,error:'Fluxo ainda indisponível.'});next();};
   const limit=limiter||rateLimit({windowMs:MIN,max:30,standardHeaders:true,legacyHeaders:false});
@@ -87,6 +123,26 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     await pool.query("UPDATE agendamentos_especialistas SET v4_oferta_aviso_admin=$2,v4_oferta_aviso_paciente=$3 WHERE id=$1",[a.id,admin,pac]);
     return {admin,paciente:pac};
   }
+  // Reserva atômica da oferta (usada pelo médico no painel e pela paciente no convite com escolha de horário).
+  async function criarOferta(m,id,horario){
+    return await reservarSlotAtomico('especialistas',m.id,horario.toISOString(),async db=>{
+      const current=await medico(db,m.id,true);
+      if(!slots(current).some(s=>+new Date(s)===+horario))throw fail(409,'Horário fora da sua disponibilidade.');
+      const sr=await db.query("SELECT id,nome,contato,especialidade,modalidade,status,especialista_id,COALESCE((to_jsonb(solicitacoes_especialistas)->>'imediato')::boolean,false) AS imediato FROM solicitacoes_especialistas WHERE id=$1 FOR UPDATE",[id]);
+      const s=sr.rows[0];
+      if(!s||s.imediato||(s.especialista_id!=null&&(Number(s.especialista_id)!==Number(current.id)||current.visivel!==true))||s.status==='encerrada'||s.modalidade!=='chat'||s.especialidade!==especialidadeOfertaV4(current.especialidade))throw fail(404,'Solicitação indisponível.');
+      await db.query("UPDATE agendamentos_especialistas SET status='cancelado' WHERE v4_solicitacao_id=$1 AND pagamento_status='pendente' AND v4_oferta_meio IS NULL AND v4_oferta_expira_em<=NOW() AND status NOT IN ('cancelado','cancelada')",[id]);
+      const prev=await db.query("SELECT id FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1 AND status NOT IN ('cancelado','cancelada')",[id]);
+      if(prev.rowCount)throw fail(409,'Outro horário já foi oferecido para esta solicitação.');
+      // Lock of the request row above serializes retries across specialists.
+      const tentativas=await db.query("SELECT count(*)::int AS n FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1",[id]);
+      if(Number(tentativas.rows[0].n)>=MAX_OFERTAS_POR_SOLICITACAO)throw fail(409,'Limite de ofertas desta solicitação atingido. Solicite novo contato pelo atendimento.');
+      const cfg=config(current);
+      const exp=new Date(Math.min(now()+15*MIN,+horario-35*MIN));
+      const {rows}=await db.query("INSERT INTO agendamentos_especialistas (especialista_id,especialista_nome,especialidade,paciente_nome,paciente_email,paciente_tel,horario_agendado,valor_cobrado,modalidade,v4_preco_config,v4_solicitacao_id,v4_oferta_nonce,v4_oferta_expira_em,v4_oferta_aviso_admin,v4_oferta_aviso_paciente) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'chat',$9,$10,$11,$12,'pendente','pendente') RETURNING *",[m.id,current.nome_exibicao,current.especialidade,s.nome,emailRx.test(s.contato)?s.contato:'',emailRx.test(s.contato)?'':s.contato,horario.toISOString(),preco(cfg,'chat')/100,JSON.stringify(cfg),s.id,randomUUID(),exp]);
+      return {...rows[0],contato:s.contato};
+    });
+  }
   app.get('/api/especialista/v4/solicitacoes',noStore,authEspecialista,wrap(async(req,res)=>{
     const m=await medico(pool,req.especialistaId);
     const range=slots(m).filter(x=>+new Date(x)>now()+40*MIN&&+new Date(x)<now()+7*24*HOUR).slice(0,50);
@@ -109,29 +165,99 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     if(!['pix','cartao'].some(m=>gateway.ready(m)))throw fail(503,'Pagamento temporariamente indisponível.');
     if(!uuid.test(id)||!Number.isFinite(+horario)||+horario%MIN!==0||+horario<now()+40*MIN||+horario>now()+7*24*HOUR)throw fail(400,'Escolha um horário disponível com pelo menos 40 minutos de antecedência.');
     const m=await medico(pool,req.especialistaId);
-    const resv=await reservarSlotAtomico('especialistas',m.id,horario.toISOString(),async db=>{
-      const current=await medico(db,m.id,true);
-      if(!slots(current).some(s=>+new Date(s)===+horario))throw fail(409,'Horário fora da sua disponibilidade.');
-      const sr=await db.query("SELECT id,nome,contato,especialidade,modalidade,status,especialista_id,COALESCE((to_jsonb(solicitacoes_especialistas)->>'imediato')::boolean,false) AS imediato FROM solicitacoes_especialistas WHERE id=$1 FOR UPDATE",[id]);
-      const s=sr.rows[0];
-      if(!s||s.imediato||(s.especialista_id!=null&&(Number(s.especialista_id)!==Number(current.id)||current.visivel!==true))||s.status==='encerrada'||s.modalidade!=='chat'||s.especialidade!==especialidadeOfertaV4(current.especialidade))throw fail(404,'Solicitação indisponível.');
-      await db.query("UPDATE agendamentos_especialistas SET status='cancelado' WHERE v4_solicitacao_id=$1 AND pagamento_status='pendente' AND v4_oferta_meio IS NULL AND v4_oferta_expira_em<=NOW() AND status NOT IN ('cancelado','cancelada')",[id]);
-      const prev=await db.query("SELECT id FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1 AND status NOT IN ('cancelado','cancelada')",[id]);
-      if(prev.rowCount)throw fail(409,'Outro horário já foi oferecido para esta solicitação.');
-      // Lock of the request row above serializes retries across specialists.
-      const tentativas=await db.query("SELECT count(*)::int AS n FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1",[id]);
-      if(Number(tentativas.rows[0].n)>=MAX_OFERTAS_POR_SOLICITACAO)throw fail(409,'Limite de ofertas desta solicitação atingido. Solicite novo contato pelo atendimento.');
-      const cfg=config(current);
-      const exp=new Date(Math.min(now()+15*MIN,+horario-35*MIN));
-      const {rows}=await db.query("INSERT INTO agendamentos_especialistas (especialista_id,especialista_nome,especialidade,paciente_nome,paciente_email,paciente_tel,horario_agendado,valor_cobrado,modalidade,v4_preco_config,v4_solicitacao_id,v4_oferta_nonce,v4_oferta_expira_em,v4_oferta_aviso_admin,v4_oferta_aviso_paciente) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'chat',$9,$10,$11,$12,'pendente','pendente') RETURNING *",[m.id,current.nome_exibicao,current.especialidade,s.nome,emailRx.test(s.contato)?s.contato:'',emailRx.test(s.contato)?'':s.contato,horario.toISOString(),preco(cfg,'chat')/100,JSON.stringify(cfg),s.id,randomUUID(),exp]);
-      return {...rows[0],contato:s.contato};
-    });
+    const resv=await criarOferta(m,id,horario);
     if(resv.conflito)throw fail(409,'Horário ocupado. Escolha outro.');
     const a=resv.row;
     let avisos={admin:'pendente',paciente:'pendente'};
     try{avisos=await avisar(a);}catch{}
     res.json({ok:true,horario:a.horario_agendado,expira_em:a.v4_oferta_expira_em,avisos});
   }));
+
+  // ── Convite com escolha de horário ─────────────────────────────────
+  // O médico publica a agenda; a paciente recebe um link individual e escolhe. A escolha cria a mesma oferta
+  // (reserva atômica, preço congelado, 15 min para iniciar o pagamento) e segue para o checkout V4 existente.
+  const signConvite=(sol,esp,preview=false)=>jwt.sign({tipo:'v4-convite',sol,esp,...(preview?{preview:true}:{})},secret,{expiresIn:'2d'});
+  function decodeConvite(token){
+    try{const d=jwt.verify(String(token||''),secret,{algorithms:['HS256']});if(d.tipo==='v4-convite'&&uuid.test(d.sol)&&Number.isInteger(d.esp))return d;}catch{}
+    throw fail(404,'Convite inválido ou expirado.');
+  }
+  const CONVITE=BASE.replace('/especialistas/confirmar/','/especialistas/escolher/');
+  async function estadoConvite(d){
+    const m=await medico(pool,d.esp);
+    if(m.visivel!==true)throw fail(410,'Este profissional não está recebendo novos agendamentos.');
+    const {rows:sr}=await pool.query("SELECT id,status,especialidade,modalidade,especialista_id,COALESCE((to_jsonb(solicitacoes_especialistas)->>'imediato')::boolean,false) AS imediato FROM solicitacoes_especialistas WHERE id=$1",[d.sol]);
+    const s=sr[0];
+    if(!s||s.status==='encerrada'||s.modalidade!=='chat'||s.especialidade!==especialidadeOfertaV4(m.especialidade)||(s.especialista_id!=null&&Number(s.especialista_id)!==m.id))throw fail(410,'Este convite não está mais disponível.');
+    const {rows:at}=await pool.query("SELECT * FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1 AND status NOT IN ('cancelado','cancelada') ORDER BY id DESC LIMIT 1",[d.sol]);
+    const atual=at[0]&&(at[0].pagamento_status==='confirmado'||at[0].v4_oferta_meio||+new Date(at[0].v4_oferta_expira_em)>now())?at[0]:null;
+    const range=slots(m).filter(x=>+new Date(x)>now()+40*MIN&&+new Date(x)<now()+7*24*HOUR).slice(0,50).map(x=>new Date(x));
+    let livres=new Set();
+    if(range.length&&ocupados){const oc=await ocupados(m,range[0],range.at(-1));livres=new Set(removerOcupados(range,oc,duracaoMin).map(x=>+x));}
+    else for(const x of range)if(!await conflito(pool,'especialistas',m.id,x.toISOString()))livres.add(+x);
+    const {rows:perfil}=await pool.query("SELECT foto_url,bio FROM especialistas WHERE id=$1",[m.id]);
+    const cfg=config(m);
+    return {m,s,atual,medico:{nome:m.nome_exibicao,especialidade:m.especialidade,crm:m.crm,uf:m.uf,rqe:m.rqe,foto_url:/^https:\/\/arquivos\.consultaja24h\.com\.br\/especialistas\//.test(perfil[0]?.foto_url||'')?perfil[0].foto_url:null,bio:perfil[0]?.bio||''},
+      valor_centavos:preco(cfg,'chat'),horarios:range.map(x=>({iso:x.toISOString(),livre:livres.has(+x)}))};
+  }
+  app.post('/api/especialistas/v4/convite/consultar',noStore,limit,wrap(async(req,res)=>{
+    const d=decodeConvite(req.body?.token),e=await estadoConvite(d);
+    const out={ok:true,preview:!!d.preview,medico:e.medico,modalidade:'chat',valor_centavos:e.valor_centavos,horarios:e.horarios};
+    if(e.atual&&!d.preview){
+      out.estado=e.atual.pagamento_status==='confirmado'?'confirmada':'reservada';out.horario=e.atual.horario_agendado;
+      if(Number(e.atual.especialista_id)===e.m.id&&out.estado==='reservada')out.oferta_token=sign(e.atual);
+    }else out.estado='escolher';
+    res.json(out);
+  }));
+  app.post('/api/especialistas/v4/convite/reservar',noStore,limit,wrap(async(req,res)=>{
+    const d=decodeConvite(req.body?.token);
+    if(d.preview)throw fail(403,'Este é um link de visualização. A escolha está desativada.');
+    const horario=new Date(req.body?.horario);
+    if(!Number.isFinite(+horario)||+horario%MIN!==0||+horario<now()+40*MIN)throw fail(400,'Escolha um horário com pelo menos 40 minutos de antecedência.');
+    if(!['pix','cartao'].some(x=>gateway.ready(x)))throw fail(503,'Pagamento temporariamente indisponível.');
+    const e=await estadoConvite(d);
+    // Mesmo pedido clicando de novo: devolve a reserva que já existe (sem segunda oferta).
+    if(e.atual){
+      if(e.atual.pagamento_status==='confirmado')return res.json({ok:true,estado:'confirmada'});
+      if(Number(e.atual.especialista_id)===e.m.id)return res.json({ok:true,estado:'reservada',horario:e.atual.horario_agendado,oferta_token:sign(e.atual)});
+      throw fail(409,'Este pedido já está em andamento com outro profissional.');
+    }
+    const resv=await criarOferta(e.m,d.sol,horario);
+    if(resv.conflito)throw fail(409,'Este horário acabou de ser reservado. Escolha outro.');
+    const a=resv.row;
+    sendMail({to:'gustavosgbf@gmail.com',subject:'ConsultaJá24h | Horário escolhido pelo convite',html:'<p>Uma paciente escolheu '+safe(fmt(a.horario_agendado))+' (Brasília) pelo convite. Aguardando pagamento.</p>',key:'convite-admin-'+a.v4_oferta_nonce}).catch(()=>{});
+    await pool.query("UPDATE agendamentos_especialistas SET v4_oferta_aviso_paciente='convite' WHERE id=$1",[a.id]).catch(()=>{});
+    res.json({ok:true,estado:'reservada',horario:a.horario_agendado,expira_em:a.v4_oferta_expira_em,oferta_token:sign(a)});
+  }));
+  // Admin: gera e envia convites individuais (sem CC). Telefone: devolve a mensagem para envio manual pelo WhatsApp.
+  app.post('/api/admin/especialistas/v4/convites',noStore,admin,wrap(async(req,res)=>{
+    const esp=Number(req.body?.especialista_id),ids=Array.isArray(req.body?.solicitacoes)?req.body.solicitacoes.filter(x=>uuid.test(x)).slice(0,20):[];
+    const enviar=req.body?.enviar===true,copia=String(req.body?.copia_para||'').trim().toLowerCase();
+    if(!Number.isInteger(esp)||!ids.length)throw fail(400,'Informe o especialista e as solicitações.');
+    const out=[];
+    for(const id of ids){
+      try{
+        const d={sol:id,esp},e=await estadoConvite(d);
+        if(e.atual){out.push({solicitacao_id:id,estado:'ja_em_andamento'});continue;}
+        const {rows}=await pool.query("SELECT nome,contato FROM solicitacoes_especialistas WHERE id=$1",[id]);
+        const s=rows[0],url=CONVITE+'#'+signConvite(id,esp),primeiro=String(s.nome||'').trim().split(/\s+/)[0]||'';
+        const html=htmlConvite({primeiro,medico:e.medico,valor:e.valor_centavos,horarios:e.horarios.filter(h=>h.livre),url});
+        const item={solicitacao_id:id,canal:emailRx.test(s.contato)?'email':'whatsapp'};
+        if(item.canal==='whatsapp')item.whatsapp=textoWhatsapp({primeiro,medico:e.medico,valor:e.valor_centavos,url});
+        if(enviar&&item.canal==='email'){
+          item.enviado=await sendMail({to:s.contato,subject:'Seu horário com '+e.medico.nome+' | ConsultaJá24h',html,key:'convite-'+id+'-'+esp}).then(x=>x===true).catch(()=>false);
+          if(item.enviado)await pool.query("UPDATE solicitacoes_especialistas SET status=CASE WHEN status='pendente' THEN 'em_contato' ELSE status END,updated_at=NOW() WHERE id=$1",[id]).catch(()=>{});
+        }
+        if(enviar&&emailRx.test(copia)){
+          const prev=htmlConvite({primeiro:'Paciente',medico:e.medico,valor:e.valor_centavos,horarios:e.horarios.filter(h=>h.livre),url:CONVITE+'#'+signConvite(id,esp,true),copia:true});
+          item.copia=await sendMail({to:copia,subject:'[Cópia] Convite '+(item.canal==='email'?'por e-mail':'para WhatsApp')+' com '+e.medico.nome,html:prev,key:'convite-copia-'+id+'-'+esp}).then(x=>x===true).catch(()=>false);
+        }
+        if(!enviar)item.link=url;
+        out.push(item);
+      }catch(err){out.push({solicitacao_id:id,erro:err.message});}
+    }
+    res.json({ok:true,convites:out});
+  }));
+
   app.get('/api/admin/especialistas/v4/ofertas',noStore,admin,wrap(async(req,res)=>{
     const {rows}=await pool.query("SELECT DISTINCT ON (v4_solicitacao_id) id,v4_solicitacao_id,v4_oferta_nonce,v4_oferta_expira_em,v4_oferta_aviso_admin,v4_oferta_aviso_paciente,v4_oferta_meio,v4_oferta_checkout_ate,pagamento_status,status,especialista_nome,horario_agendado,valor_cobrado FROM agendamentos_especialistas WHERE v4_solicitacao_id IS NOT NULL ORDER BY v4_solicitacao_id,id DESC LIMIT 500");
     res.json({ok:true,ofertas:rows.map(a=>({solicitacao_id:a.v4_solicitacao_id,agendamento_id:a.id,especialista:a.especialista_nome,horario:a.horario_agendado,expira_em:a.v4_oferta_expira_em,estado:estadoOferta(a,now()),aviso_admin:a.v4_oferta_aviso_admin,aviso_paciente:a.v4_oferta_aviso_paciente,link:estadoOferta(a,now())==='ofertada'?link(a):null}))});
