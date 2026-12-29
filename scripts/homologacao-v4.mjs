@@ -448,6 +448,12 @@ async function main() {
   if (!pacConf.paciente_id) { const [pp] = await q("INSERT INTO pacientes (nome,email) VALUES ('Paciente Augusto','pacaug@homolog.local') RETURNING id"); await q('UPDATE agendamentos_especialistas SET paciente_id=$2 WHERE id=$1', [agConf.id, pp.id]); pacConf.paciente_id = pp.id; }
   const stConf = await call('GET', `/api/especialista/v4/consulta/${agConf.id}/upgrade/status`, { token: jwt.sign({ id: pacConf.paciente_id, tipo: 'paciente' }, SEC, { expiresIn: '1h' }) });
   check(stConf.d.diferenca_centavos === 8000, 'aumento posterior do vídeo não muda o upgrade de consulta já confirmada', JSON.stringify(stConf.d));
+  // Aceite anterior com os mesmos valores (redação antiga) continua valendo.
+  await q("UPDATE v4_aceites SET hash='redacao-antiga' WHERE especialista_id=$1 AND tipo='comercial'", [idA]);
+  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990, videoCentavos: 19990 } });
+  const obRed = await call('GET', '/api/especialista/v4/onboarding', { token: tA });
+  check(!obRed.d.mostrar && obRed.d.aceites_pendentes.length === 0, 'mudança só de redação não pede novo aceite (valores iguais)', JSON.stringify(obRed.d.aceites_pendentes?.map(p => p.tipo)));
+  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990, videoCentavos: 20990 } });
   const meus = await call('GET', '/api/especialista/v4/aceites', { token: tA });
   check(meus.d.aceites?.length === 1 && /quinzenalmente/.test(meus.d.aceites[0].conteudo), 'médico consulta o que aceitou (com repasse quinzenal)');
   await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990, videoCentavos: 19990 } });

@@ -73,7 +73,12 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
       if (!c) out.push({ tipo: 'contrato', indisponivel: true, titulo: 'Contrato de prestação de serviços' });
       else if (!(await db.query('SELECT 1 FROM v4_aceites WHERE especialista_id=$1 AND tipo=$2 AND hash=$3', [r.id, 'contrato', c.hash])).rowCount) out.push({ tipo: 'contrato', titulo: c.titulo, versao: c.versao, conteudo: c.texto, hash: c.hash });
     }
-    if (!(await db.query('SELECT 1 FROM v4_aceites WHERE especialista_id=$1 AND tipo=$2 AND hash=$3', [r.id, 'comercial', com.hash])).rowCount) out.push({ tipo: 'comercial', titulo: com.titulo, versao: com.versao, conteudo: com.conteudo, hash: com.hash, condicoes: com.condicoes });
+    // Vale o aceite do mesmo texto, ou de condições com os mesmos valores e modalidades.
+    // Ajuste só de redação não obriga novo aceite; mudança de valor, repasse ou modalidade obriga.
+    const ult = (await db.query("SELECT hash,condicoes FROM v4_aceites WHERE especialista_id=$1 AND tipo='comercial' ORDER BY aceito_em DESC LIMIT 1", [r.id])).rows[0];
+    const chaves = ['especialidade', 'chatCentavos', 'videoCentavos', 'chatImediatoCentavos', 'videoImediatoCentavos', 'repassePercentual'];
+    const mesmosValores = ult?.condicoes && chaves.every(k => ult.condicoes[k] === com.condicoes[k]) && JSON.stringify([...(ult.condicoes.modalidades || [])].sort()) === JSON.stringify([...com.condicoes.modalidades].sort());
+    if (ult?.hash !== com.hash && !mesmosValores) out.push({ tipo: 'comercial', titulo: com.titulo, versao: com.versao, conteudo: com.conteudo, hash: com.hash, condicoes: com.condicoes });
     return out;
   }
   const statusDe = r => {
