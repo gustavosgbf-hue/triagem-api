@@ -434,7 +434,16 @@ async function main() {
   check(ob.d.mostrar && ob.d.so_aceite && /R\$ 129,90/.test(ob.d.aceites_pendentes[0]?.conteudo), 'mudança de preço: novo aceite aparece no painel');
   const [agConf2] = await q('SELECT status,valor_cobrado FROM agendamentos_especialistas WHERE id=$1', [agConf.id]);
   check(agConf2.status === 'confirmado' && Number(agConf2.valor_cobrado) === 119.9, 'consulta confirmada mantém valor e status');
-  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990 } });
+  // Consulta confirmada antes da mudança: o upgrade segue os valores da reserva (diferença R$ 80,00, não R$ 90,00).
+  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990, videoCentavos: 20990 } });
+  await q("UPDATE agendamentos_especialistas SET status='em_andamento',v4_iniciado_em=NOW()-INTERVAL '9 minutes',horario_agendado=NOW()-INTERVAL '10 minutes' WHERE id=$1", [agConf.id]);
+  const [pacConf] = await q('SELECT paciente_id FROM agendamentos_especialistas WHERE id=$1', [agConf.id]);
+  if (!pacConf.paciente_id) { const [pp] = await q("INSERT INTO pacientes (nome,email) VALUES ('Paciente Augusto','pacaug@homolog.local') RETURNING id"); await q('UPDATE agendamentos_especialistas SET paciente_id=$2 WHERE id=$1', [agConf.id, pp.id]); pacConf.paciente_id = pp.id; }
+  const stConf = await call('GET', `/api/especialista/v4/consulta/${agConf.id}/upgrade/status`, { token: jwt.sign({ id: pacConf.paciente_id, tipo: 'paciente' }, SEC, { expiresIn: '1h' }) });
+  check(stConf.d.diferenca_centavos === 8000, 'aumento posterior do vídeo não muda o upgrade de consulta já confirmada', JSON.stringify(stConf.d));
+  const meus = await call('GET', '/api/especialista/v4/aceites', { token: tA });
+  check(meus.d.aceites?.length === 1 && /quinzenalmente/.test(meus.d.aceites[0].conteudo), 'médico consulta o que aceitou (com repasse quinzenal)');
+  await call('PUT', '/api/admin/especialistas/v4/precos/psiquiatria', { admin: true, body: { chatCentavos: 11990, videoCentavos: 19990 } });
   ob = await call('GET', '/api/especialista/v4/onboarding', { token: tA });
   check(!ob.d.mostrar, 'voltando ao valor aceito, nada pendente');
   // contrato eletrônico (futuros credenciamentos)

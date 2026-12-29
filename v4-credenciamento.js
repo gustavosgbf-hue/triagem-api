@@ -44,7 +44,7 @@ export function termoComercial({ config, modalidades, especialidade }) {
     '1. Valores por modalidade',
     ...valores,
     '',
-    `2. Honorários: ${config.repassePercentual}% do valor efetivamente pago pelo paciente em cada consulta.`,
+    `2. Honorários: ${config.repassePercentual}% do valor efetivamente pago pelo paciente em cada consulta, repassados quinzenalmente.`,
     temVideo ? '3. Mudança de chat para vídeo: com o seu aceite, o paciente paga a diferença entre as modalidades do mesmo tipo (agendado ou imediato) e os honorários passam a ser calculados sobre o novo total.' : '3. Vídeo: quando a modalidade for habilitada para você, os valores de vídeo serão apresentados para novo aceite antes de valerem.',
     '4. Pagamento: o paciente paga antes da consulta. A consulta só é confirmada após a confirmação do pagamento. Ofertas de horário não pagas no prazo expiram e o horário volta para a agenda.',
     '5. Atendimento imediato: é opcional. Você liga e desliga quando quiser; ligar ou desligar não altera seus horários agendados.',
@@ -238,7 +238,7 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
         { tipo: 'imediato', modalidade: 'chat', paciente: cfg.chatImediatoCentavos, honorarios: hon(cfg.chatImediatoCentavos) },
         ...(mods.includes('video') ? [{ tipo: 'imediato', modalidade: 'video', paciente: cfg.videoImediatoCentavos, honorarios: hon(cfg.videoImediatoCentavos) }] : []),
       ],
-      repasse_percentual: cfg.repassePercentual,
+      repasse_percentual: cfg.repassePercentual, repasse_periodicidade: 'quinzenal',
       aceites_pendentes: pend,
     });
   }));
@@ -264,6 +264,14 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
       await db.query('COMMIT');
       res.json({ ok: true, aceito_em: new Date(now()).toISOString() });
     } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; } finally { db.release(); }
+  }));
+
+  // O médico consulta e baixa o que aceitou (texto exato, versão, data e código de verificação).
+  app.get('/api/especialista/v4/aceites', authEspecialista, wrap(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    await meu(req.especialistaId);
+    const { rows } = await pool.query('SELECT id,tipo,versao,hash,conteudo,nome_confirmado,aceito_em FROM v4_aceites WHERE especialista_id=$1 ORDER BY aceito_em DESC', [req.especialistaId]);
+    res.json({ ok: true, aceites: rows });
   }));
 
   app.patch('/api/especialista/v4/perfil', authEspecialista, wrap(async (req, res) => {
