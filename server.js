@@ -35,6 +35,7 @@ import { parsePilotFlowResponse } from "./julie-native-flow.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
+import { registerJulieCompletedRenewal } from "./julie-renewal-hook.js";
 import cors from "cors";
 import { google } from "googleapis";
 import { createGoogleAdsReportingTokenProvider, googleAdsReportingConfig } from "./google-ads-reporting-auth.js";
@@ -11971,6 +11972,7 @@ app.post("/api/atendimento/encerrar", checkMedico, async (req, res) => {
     registrarMargemConsulta(at.id).catch(e => console.warn("[MARGEM] Erro ao registrar:", e.message));
     // Schedule DB-only post-care. Failures never block closing the medical consultation.
     juliePostcare.schedule(at).catch(e => console.warn("[JULIE_POSTCARE] Scheduling failed", e?.code || e?.name));
+    registerJulieCompletedRenewal(pool,at.id).catch(e=>console.warn("[JULIE_RENEWAL] Registration failed",e?.name));
     const waClosed=await julieWhatsappCheckout.onClosed(at.id)
       .catch(e=>{console.warn("[JULIE_WA_RELAY] Close status failed",e?.name);return null;});
     if(waClosed)julieSendText(waClosed.recipient,waClosed.body)
