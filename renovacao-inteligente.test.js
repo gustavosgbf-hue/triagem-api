@@ -40,3 +40,10 @@ test('Julie checkout handoff cannot be redeemed by another authenticated account
  const redeem=(id,h)=>fetch(url,{method:'POST',headers:{...req(id).headers,'content-type':'application/json'},body:JSON.stringify({handoff:h})});
  try{assert.equal((await redeem(2,handoff)).status,404);assert.equal((await redeem(1,handoff+'z')).status,404);assert.equal((await redeem(1,handoff)).status,200);}finally{server.close()}
 });
+import {tipoReceitaCompativel} from './renovacao-inteligente.js';
+test('different prescription type requires a new document; unknown prior only permits unknown selection',()=>{
+ assert(tipoReceitaCompativel({tipo_receita:'azul'},'azul'));
+ assert(tipoReceitaCompativel({tipo_receita:'azul'},'nao_sei'));
+ assert(!tipoReceitaCompativel({tipo_receita:'azul'},'amarela'));
+ assert(!tipoReceitaCompativel({},'branca'));
+});

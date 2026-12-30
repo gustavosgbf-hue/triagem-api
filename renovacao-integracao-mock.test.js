@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import {issueRenewalAddressToken,installRenewalAddress} from './renovacao-endereco.js';
-import {verifiedAccount,samePatient,loadEligible,installSmartRenewalHistory,requireBoundOrder} from './renovacao-inteligente.js';
+import {verifiedAccount,samePatient,loadEligible,installSmartRenewalHistory,requireBoundOrder,tipoReceitaCompativel} from './renovacao-inteligente.js';
 
 // Install actual route definitions from server.js without importing it: no
 // production preloads, sockets, database, payment credentials, or jobs.
@@ -37,7 +37,7 @@ test('actual renewal HTTP handlers: repeat protected, one draft, one Pix/card, p
  const fakeFetch=async()=>{pixCalls++;await new Promise(r=>setTimeout(r,35));return {ok:true,json:async()=>({id:'FAKE_PIX',qr_codes:[{text:'fake-code'}]})}};
  const source=fs.readFileSync(new URL('./server.js',import.meta.url),'utf8');
  const block=source.slice(source.indexOf('const enderecoResidencialRenovacaoAtivo = '),source.indexOf('// Health check',source.indexOf('const enderecoResidencialRenovacaoAtivo = ')));
- const dependencies={app,pool,JWT_SECRET:secret,process:{env:{RENOVACAO_INTELIGENTE_ENABLED:'true',RENOVACAO_ENDERECO_POS_PAGAMENTO:'true',R2_PUBLIC_URL:'https://files.test'}},rlGeral:noop,rlUpload:noop,issueRenewalAddressToken,installRenewalAddress,verifiedAccount,samePatient,loadEligible,installSmartRenewalHistory,requireBoundOrder,installGuidedHandoff:()=>{},
+ const dependencies={app,pool,JWT_SECRET:secret,process:{env:{RENOVACAO_INTELIGENTE_ENABLED:'true',RENOVACAO_ENDERECO_POS_PAGAMENTO:'true',R2_PUBLIC_URL:'https://files.test'}},rlGeral:noop,rlUpload:noop,issueRenewalAddressToken,installRenewalAddress,verifiedAccount,samePatient,loadEligible,installSmartRenewalHistory,requireBoundOrder,tipoReceitaCompativel,installGuidedHandoff:()=>{},
    upload:{single:()=>noop},stripe,stripeCartaoProntoProducao:()=>true,renovacaoValorCentavos:()=>5990,PAGBANK_TOKEN:'fake',PAGBANK_URL:'https://gateway.invalid',fetch:fakeFetch,emailSeguroPagBank:()=>account.email,
    pagBankOrderEstaPaga:async()=>simulatedPaid, confirmarRenovacaoPorId:async(id)=>{const r=rows.get(id);r.pagamento_status='confirmado';r.status='aguardando'}};
  new Function(...Object.keys(dependencies),block)(...Object.values(dependencies));

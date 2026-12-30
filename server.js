@@ -47,7 +47,7 @@ import pg from "pg";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { issueRenewalAddressToken, installRenewalAddress } from "./renovacao-endereco.js";
-import { verifiedAccount, samePatient, loadEligible, installSmartRenewalHistory, requireBoundOrder, guidedAccount, prepareGuidedRenewal, installGuidedHandoff } from "./renovacao-inteligente.js";
+import { verifiedAccount, samePatient, loadEligible, installSmartRenewalHistory, requireBoundOrder, guidedAccount, prepareGuidedRenewal, installGuidedHandoff, tipoReceitaCompativel } from "./renovacao-inteligente.js";
 import {createMediaFetcher,privatePdfStorage,preparePrivatePdf,installPrivatePdf,readCapped,PDF_MAX} from "./julie-renovacao-pdf.js";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import multer from "multer";
@@ -14502,6 +14502,7 @@ app.post("/api/renovacao/criar-pre", rlGeral, async (req, res) => {
       }
       [source]=await loadEligible(pool,conta,sourceId,process.env.R2_PUBLIC_URL);
       if(!source)return res.sendStatus(404);
+      if(!tipoReceitaCompativel(source,questionario?.tipo_receita))return res.status(400).json({ok:false,error:"Para outro tipo de receita, envie um novo PDF."});
       if(String(medicamentos).trim()!==String(source.medicacoes||'').trim())return res.status(400).json({ok:false,error:"Para modificar medicamentos, envie uma receita atualizada."});
       docAnterior=source.document;
     }

@@ -32,7 +32,7 @@ export async function verifiedAccount(pool,req,secret){
 }
 export async function loadEligible(pool,account,id,base){
  const args=[account.id,account.cpf,account.tel,account.legacy];
- const {rows}=await pool.query(`SELECT f.id,f.medicacoes,f.data_nascimento,f.renovacao_receita_pronta_em,f.renovacao_receita_url ${ELIGIBLE}
+ const {rows}=await pool.query(`SELECT f.id,f.medicacoes,f.data_nascimento,f.questionario->>'tipo_receita' AS tipo_receita,f.renovacao_receita_pronta_em,f.renovacao_receita_url ${ELIGIBLE}
   ${id?'AND f.id=$5':''} ORDER BY f.renovacao_receita_pronta_em DESC LIMIT ${id?'1':'10'}`,id?[...args,id]:args);
  return rows.map(x=>({...x,document:eligibleDocument(x.renovacao_receita_url,base)})).filter(x=>x.document);
 }
@@ -44,9 +44,14 @@ export function installSmartRenewalHistory(app,pool,{enabled,secret,base,rateLim
    const a=await verifiedAccount(pool,req,secret);if(!a)return res.sendStatus(401);
    const rows=await loadEligible(pool,a,null,base);
    // Never return a file URL; only safe choices scoped to the authenticated patient.
-   return res.json({ok:true,pedidos:rows.map(x=>({id:x.id,medicamentos:x.medicacoes,completed_at:x.renovacao_receita_pronta_em,data_nascimento:x.data_nascimento}))});
+   return res.json({ok:true,pedidos:rows.map(x=>({id:x.id,medicamentos:x.medicacoes,completed_at:x.renovacao_receita_pronta_em,data_nascimento:x.data_nascimento,tipo_receita:x.tipo_receita||null}))});
   }catch{return res.status(503).json({ok:false,error:'Histórico indisponível.'});}
  });
+}
+export function tipoReceitaCompativel(source,selected){
+ const original=String(source?.tipo_receita||'nao_sei');
+ const choice=String(selected||'nao_sei');
+ return original===choice||choice==='nao_sei';
 }
 export function requireBoundOrder(req,row,secret){
  if(row?.questionario?.renovacao_vinculada!==true)return true;
@@ -78,7 +83,7 @@ export async function prepareGuidedRenewal(pool,account,{secret,base,price=5990}
   let id;
   if(active.length){if(active[0].pagamento_status!=='pendente'||!active[0].doc)throw Error('already_active');id=active[0].id;}
   else{
-   const q={renovacao_vinculada:true,reutilizacao_documento:true,pedido_origem_id:source.id,origem_pedido:'julie_recompra',mudanca_dose:'Não',efeitos_colaterais:'Sem alteração informada',declara_avaliacao:true};
+   const q={renovacao_vinculada:true,reutilizacao_documento:true,pedido_origem_id:source.id,origem_pedido:'julie_recompra',tipo_receita:source.tipo_receita||'nao_sei',mudanca_dose:'Não',efeitos_colaterais:'Sem alteração informada',declara_avaliacao:true};
    const {rows}=await db.query(`INSERT INTO fila_atendimentos
       (nome,tel,tel_documentos,cpf,tipo,triagem,status,pagamento_status,queixa,medicacoes,data_nascimento,email,
        questionario,valor_cobrado_centavos,conta_paciente_id,anexos_urls)
