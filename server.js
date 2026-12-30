@@ -30,6 +30,7 @@ import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception, julieManualEchoes } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createJulieLembrete } from "./julie-lembrete.js";
+import { createGoogleOauthReconexao } from "./google-oauth-reconexao.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
 import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.js";
 import { renderJuliePixCard } from "./julie-pix-card.js";
@@ -1127,7 +1128,7 @@ async function obterGoogleAdsAccessToken() {
   const body = new URLSearchParams({
     client_id: process.env.GOOGLE_ADS_CLIENT_ID,
     client_secret: process.env.GOOGLE_ADS_CLIENT_SECRET,
-    refresh_token: process.env.GOOGLE_ADS_REFRESH_TOKEN,
+    refresh_token: googleOauthReconexao.refreshTokenPara(process.env.GOOGLE_ADS_CLIENT_ID, process.env.GOOGLE_ADS_REFRESH_TOKEN),
     grant_type: "refresh_token"
   });
   const res = await fetch("https://oauth2.googleapis.com/token", {
@@ -1593,12 +1594,49 @@ setInterval(() => recalcularMargensRecentes().catch(e => console.warn("[MARGEM]"
 
 let googleDataManagerTokenCache = { token: "", expiresAt: 0 };
 
+// Reconexão do Google Ads pelo navegador (token guardado criptografado no banco).
+const googleOauthReconexao = createGoogleOauthReconexao(pool, {
+  segredo: process.env.JWT_SECRET,
+  clientId: process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || process.env.GOOGLE_ADS_CLIENT_ID || "",
+  clientSecret: process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || process.env.GOOGLE_ADS_CLIENT_SECRET || "",
+  apiUrl: process.env.API_URL || "https://triagem-api.onrender.com",
+  jwt,
+  aoConectar: () => {
+    googleDataManagerTokenCache = { token: "", expiresAt: 0 };
+    googleAdsTokenCache = { token: "", expiresAt: 0 };
+    googleAdsAlertaOauthEm = 0;
+    console.log("GOOGLE_OAUTH_RECONECTADO");
+    setTimeout(() => reenviarConversoesServidorPendentes().catch(() => {}), 5000);
+  }
+});
+googleOauthReconexao.carregar().catch(e => console.warn("[GOOGLE_OAUTH] carregar", e.message));
+
+// Avisa por e-mail (no máximo 1 vez por dia) quando o Google recusa a autorização.
+let googleAdsAlertaOauthEm = 0;
+async function alertarGoogleAdsDesconectado(erro) {
+  if (Date.now() - googleAdsAlertaOauthEm < 24 * 3600_000) return;
+  googleAdsAlertaOauthEm = Date.now();
+  const RESEND_KEY = process.env.RESEND_API_KEY;
+  if (!RESEND_KEY) return;
+  const api = process.env.API_URL || "https://triagem-api.onrender.com";
+  await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_KEY}` },
+    body: JSON.stringify({
+      from: "ConsultaJa24h <contato@consultaja24h.com.br>",
+      to: [process.env.RENOVACAO_ADMIN_EMAIL || "gustavosgbf@gmail.com"],
+      subject: "ConsultaJá24h | Google Ads desconectado (conversões paradas)",
+      html: `<p>O Google recusou a autorização usada para enviar as vendas ao Google Ads (${String(erro).slice(0, 120)}).</p><p>Para reconectar, no painel admin gere o link em <code>POST ${api}/api/admin/google-oauth/link</code> e autorize com a conta do Google Ads. As vendas pendentes são reenviadas sozinhas.</p>`
+    })
+  }).catch(() => {});
+}
+
 function googleDataManagerConfig() {
   const customerId = normalizarGoogleAdsCustomerId(process.env.GOOGLE_DATA_MANAGER_CUSTOMER_ID || process.env.GOOGLE_ADS_CUSTOMER_ID);
   const conversionActionId = limitarTexto(process.env.GOOGLE_DATA_MANAGER_CONVERSION_ACTION_ID || process.env.GOOGLE_ADS_CONVERSION_ACTION_ID, 80);
   const clientId = process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || process.env.GOOGLE_ADS_CLIENT_ID || "";
   const clientSecret = process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || process.env.GOOGLE_ADS_CLIENT_SECRET || "";
-  const refreshToken = process.env.GOOGLE_DATA_MANAGER_REFRESH_TOKEN || process.env.GOOGLE_ADS_REFRESH_TOKEN || "";
+  const refreshToken = googleOauthReconexao.refreshTokenPara(clientId, process.env.GOOGLE_DATA_MANAGER_REFRESH_TOKEN || process.env.GOOGLE_ADS_REFRESH_TOKEN || "");
   const enabled = envBool("GOOGLE_DATA_MANAGER_ENABLED", false);
   const missing = [];
   if (!customerId) missing.push("GOOGLE_DATA_MANAGER_CUSTOMER_ID");
@@ -1636,7 +1674,11 @@ async function obterGoogleDataManagerAccessToken(cfg) {
     body
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.access_token) throw new Error("oauth_data_manager_" + (data.error_description || data.error || res.status));
+  if (!res.ok || !data.access_token) {
+    const erro = "oauth_data_manager_" + (data.error || data.error_description || res.status);
+    if (data.error === "invalid_grant" || data.error === "invalid_client") alertarGoogleAdsDesconectado(erro).catch(() => {});
+    throw new Error(erro);
+  }
   googleDataManagerTokenCache = {
     token: data.access_token,
     expiresAt: now + Math.max(60, Number(data.expires_in || 3600) - 30) * 1000
@@ -2917,6 +2959,7 @@ function checkAdmin(req, res, next) {
   if (!senha || senha !== senhaAdmin) return res.status(403).send("Acesso negado");
   next();
 }
+googleOauthReconexao.registrar(app, checkAdmin);
 
 
 // Disparador administrativo de push do aplicativo. A autorização para push
