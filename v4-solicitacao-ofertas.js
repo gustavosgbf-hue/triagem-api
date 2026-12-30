@@ -7,6 +7,10 @@ const HOUR=3600000, MIN=60000;
 export const MAX_OFERTAS_POR_SOLICITACAO=12;
 const BASE='https://consultaja24h.com.br/especialistas/confirmar/';
 const ADMIN='https://painel.consultaja24h.com.br/#solicitacoes-especialistas';
+// Prazo para a paciente pagar depois que o médico aceita: quem só tem telefone depende de alguém (ou da Julie) avisar.
+const PRAZO_TEL_MIN=Math.max(15,Number(process.env.V4_OFERTA_PRAZO_TEL_MIN||120));
+const PRAZO_EMAIL_MIN=Math.max(15,Number(process.env.V4_OFERTA_PRAZO_EMAIL_MIN||60));
+const PRAZO_CONVITE_MIN=15;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const emailRx=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const cancelled = a => ['cancelado','cancelada'].includes(a.status);
@@ -82,7 +86,7 @@ ${chips?`<div style="margin-top:8px">${chips}</div>`:''}
 <tr><td style="padding:16px 6px;font-size:12px;color:#7a8a82;line-height:1.5">Você recebeu este e-mail porque pediu atendimento com especialista na ConsultaJá24h. Se não foi você, ignore esta mensagem.</td></tr>
 </table></td></tr></table></body></html>`;
 }
-export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret,reservarSlotAtomico,slots,ocupados,duracaoMin=60,conflito,config,preco,sendMail,gateway,confirmar,enabled=()=>false,now=Date.now,limiter}){
+export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret,reservarSlotAtomico,slots,ocupados,duracaoMin=60,conflito,config,preco,sendMail,gateway,confirmar,enabled=()=>false,now=Date.now,limiter,whatsapp=null}){
   const noStore=(req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');if(!enabled())return res.status(404).json({ok:false,error:'Fluxo ainda indisponível.'});next();};
   const limit=limiter||rateLimit({windowMs:MIN,max:30,standardHeaders:true,legacyHeaders:false});
   const admin=(req,res,next)=>req.query.senha!==undefined?res.sendStatus(403):checkAdmin(req,res,next);
@@ -112,19 +116,28 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
   async function avisar(a){
     const url=link(a);
     const contato=a.contato;
-    const estadoPaciente=emailRx.test(contato)?'falha':'manual';
+    const porEmail=emailRx.test(contato);
+    const primeiro=String(a.paciente_nome||'').trim().split(/\s+/)[0]||'';
+    const quando=fmt(a.horario_agendado), ate=fmt(a.v4_oferta_expira_em);
+    // Telefone: a Julie tenta primeiro (só com template aprovado e chave ligada); se não der, vira aviso manual para o admin.
+    let viaWhats=false;
+    if(!porEmail&&whatsapp){try{viaWhats=(await whatsapp({telefone:contato,primeiro,medico:a.especialista_nome,quando,ate,token:sign(a)}))===true;}catch{viaWhats=false;}}
+    const texto=`Olá${primeiro?', '+primeiro:''}! Aqui é da ConsultaJá24h. ${a.especialista_nome} reservou um horário para sua consulta por chat: ${quando} (Brasília). Para confirmar, é só preencher seus dados e pagar por este link até ${ate}: ${url}`;
+    const fone=String(contato||'').replace(/\D/g,'');
+    const wa='https://wa.me/'+(fone.length<=11?'55'+fone:fone)+'?text='+encodeURIComponent(texto);
+    const blocoManual=porEmail||viaWhats?'':'<p><strong>A paciente só tem telefone e ainda não foi avisada.</strong> Mande o link no WhatsApp até '+safe(ate)+':</p><p><a href="'+wa+'">Abrir conversa com a mensagem pronta</a></p><p style="white-space:pre-wrap;background:#f4f4f4;padding:10px;border-radius:8px">'+safe(texto)+'</p>';
     const tasks=[
-      sendMail({to:'gustavosgbf@gmail.com',subject:'ConsultaJá24h | Horário aceito',html:'<p>Um especialista aceitou um horário: '+safe(fmt(a.horario_agendado))+' (Brasília).</p><p>Confira o pagamento e a entrega do link no <a href="'+ADMIN+'">painel administrativo</a>.</p>',key:'oferta-admin-'+a.v4_oferta_nonce}),
-      estadoPaciente==='manual'?Promise.resolve(false):sendMail({to:contato,subject:'ConsultaJá24h | Horário disponível',html:'<p>O profissional disponibilizou um horário para seu atendimento.</p><p><strong>'+safe(fmt(a.horario_agendado))+' (Brasília)</strong></p><p>Confirme os dados e escolha o pagamento para reservar sua consulta. O horário ainda não está confirmado.</p><p><a href="'+url+'">Confirmar horário e pagar</a></p><p>O link para iniciar o pagamento expira às '+safe(fmt(a.v4_oferta_expira_em))+'.</p>',key:'oferta-paciente-'+a.v4_oferta_nonce})
+      sendMail({to:'gustavosgbf@gmail.com',subject:porEmail||viaWhats?'ConsultaJá24h | Horário aceito':'ConsultaJá24h | Avisar paciente no WhatsApp',html:'<p>Um especialista aceitou um horário: '+safe(quando)+' (Brasília).</p>'+blocoManual+'<p>Confira o pagamento no <a href="'+ADMIN+'">painel administrativo</a>.</p>',key:'oferta-admin-'+a.v4_oferta_nonce}),
+      porEmail?sendMail({to:contato,subject:'ConsultaJá24h | Horário disponível',html:'<p>O profissional disponibilizou um horário para seu atendimento.</p><p><strong>'+safe(quando)+' (Brasília)</strong></p><p>Confirme os dados e escolha o pagamento para reservar sua consulta. O horário ainda não está confirmado.</p><p><a href="'+url+'">Confirmar horário e pagar</a></p><p>O link para iniciar o pagamento expira às '+safe(ate)+'.</p>',key:'oferta-paciente-'+a.v4_oferta_nonce}):Promise.resolve(false)
     ];
     const [adminR,pacR]=await Promise.allSettled(tasks);
     const admin=adminR.status==='fulfilled'&&adminR.value===true?'enviada':'falha';
-    const pac=estadoPaciente==='manual'?'manual':pacR.status==='fulfilled'&&pacR.value===true?'enviada':'falha';
+    const pac=viaWhats?'whatsapp':!porEmail?'manual':pacR.status==='fulfilled'&&pacR.value===true?'enviada':'falha';
     await pool.query("UPDATE agendamentos_especialistas SET v4_oferta_aviso_admin=$2,v4_oferta_aviso_paciente=$3 WHERE id=$1",[a.id,admin,pac]);
     return {admin,paciente:pac};
   }
   // Reserva atômica da oferta (usada pelo médico no painel e pela paciente no convite com escolha de horário).
-  async function criarOferta(m,id,horario){
+  async function criarOferta(m,id,horario,{convite=false}={}){
     return await reservarSlotAtomico('especialistas',m.id,horario.toISOString(),async db=>{
       const current=await medico(db,m.id,true);
       if(!slots(current).some(s=>+new Date(s)===+horario))throw fail(409,'Horário fora da sua disponibilidade.');
@@ -138,7 +151,8 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
       const tentativas=await db.query("SELECT count(*)::int AS n FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1",[id]);
       if(Number(tentativas.rows[0].n)>=MAX_OFERTAS_POR_SOLICITACAO)throw fail(409,'Limite de ofertas desta solicitação atingido. Solicite novo contato pelo atendimento.');
       const cfg=config(current);
-      const exp=new Date(Math.min(now()+15*MIN,+horario-35*MIN));
+      const prazo=convite?PRAZO_CONVITE_MIN:emailRx.test(s.contato)?PRAZO_EMAIL_MIN:PRAZO_TEL_MIN;
+      const exp=new Date(Math.min(now()+prazo*MIN,+horario-35*MIN));
       const {rows}=await db.query("INSERT INTO agendamentos_especialistas (especialista_id,especialista_nome,especialidade,paciente_nome,paciente_email,paciente_tel,horario_agendado,valor_cobrado,modalidade,v4_preco_config,v4_solicitacao_id,v4_oferta_nonce,v4_oferta_expira_em,v4_oferta_aviso_admin,v4_oferta_aviso_paciente) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'chat',$9,$10,$11,$12,'pendente','pendente') RETURNING *",[m.id,current.nome_exibicao,current.especialidade,s.nome,emailRx.test(s.contato)?s.contato:'',emailRx.test(s.contato)?'':s.contato,horario.toISOString(),preco(cfg,'chat')/100,JSON.stringify(cfg),s.id,randomUUID(),exp]);
       return {...rows[0],contato:s.contato};
     });
@@ -221,7 +235,7 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
       if(Number(e.atual.especialista_id)===e.m.id)return res.json({ok:true,estado:'reservada',horario:e.atual.horario_agendado,oferta_token:sign(e.atual)});
       throw fail(409,'Este pedido já está em andamento com outro profissional.');
     }
-    const resv=await criarOferta(e.m,d.sol,horario);
+    const resv=await criarOferta(e.m,d.sol,horario,{convite:true});
     if(resv.conflito)throw fail(409,'Este horário acabou de ser reservado. Escolha outro.');
     const a=resv.row;
     sendMail({to:'gustavosgbf@gmail.com',subject:'ConsultaJá24h | Horário escolhido pelo convite',html:'<p>Uma paciente escolheu '+safe(fmt(a.horario_agendado))+' (Brasília) pelo convite. Aguardando pagamento.</p>',key:'convite-admin-'+a.v4_oferta_nonce}).catch(()=>{});
