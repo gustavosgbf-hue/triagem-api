@@ -24,9 +24,10 @@ export function decifrar(pacote, segredo) {
   return Buffer.concat([d.update(Buffer.from(enc, "base64")), d.final()]).toString("utf8");
 }
 
-export function createGoogleOauthReconexao(pool, { segredo, clientId, clientSecret, apiUrl, jwt, fetchImpl = fetch, aoConectar = () => {} }) {
+export function createGoogleOauthReconexao(pool, { segredo, clientId, clientSecret, apiUrl, redirect, jwt, fetchImpl = fetch, aoConectar = () => {} }) {
   let atual = null; // { clientId, refreshToken }
-  const redirectUri = `${apiUrl}/api/google-oauth/callback`;
+  // Client do tipo "Computador" só aceita retorno em 127.0.0.1; um redirecionador local repassa para o callback.
+  const redirectUri = redirect || `${apiUrl}/api/google-oauth/callback`;
   async function garantir() {
     await pool.query(`CREATE TABLE IF NOT EXISTS google_oauth_tokens (
       id text PRIMARY KEY, client_id text NOT NULL, refresh_token_enc text NOT NULL, escopos text, updated_at timestamptz NOT NULL DEFAULT now())`);

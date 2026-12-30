@@ -1597,10 +1597,11 @@ let googleDataManagerTokenCache = { token: "", expiresAt: 0 };
 // Reconexão do Google Ads pelo navegador (token guardado criptografado no banco).
 const googleOauthReconexao = createGoogleOauthReconexao(pool, {
   segredo: process.env.JWT_SECRET,
-  // Client do projeto ConsultaJa24h (app publicado em produção, callback registrado).
-  clientId: process.env.GOOGLE_ADS_CLIENT_ID || process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || "",
-  clientSecret: process.env.GOOGLE_ADS_CLIENT_ID ? (process.env.GOOGLE_ADS_CLIENT_SECRET || "") : (process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || ""),
+  // Client "ConsultaJa24h Ads Data Manager" (tipo Computador, app publicado em produção em 30/12).
+  clientId: process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || process.env.GOOGLE_ADS_CLIENT_ID || "",
+  clientSecret: process.env.GOOGLE_DATA_MANAGER_CLIENT_ID ? (process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || "") : (process.env.GOOGLE_ADS_CLIENT_SECRET || ""),
   apiUrl: process.env.API_URL || "https://triagem-api.onrender.com",
+  redirect: process.env.GOOGLE_OAUTH_REDIRECT_URI || "http://127.0.0.1:8765/",
   jwt,
   aoConectar: () => {
     googleDataManagerTokenCache = { token: "", expiresAt: 0 };
