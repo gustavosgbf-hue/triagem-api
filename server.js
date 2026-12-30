@@ -15,6 +15,7 @@ import { migrarAnexosV4, inserirAnexoV4, anexosV4Assinados, registrarAnexosV4 } 
 import { registrarOnboardingEspecialistaV4 } from "./v4-onboarding-especialista.js";
 import { registerSolicitacoesEspecialistas } from "./especialista-solicitacoes.js";
 import { registrarOfertasEspecialistas, migrarOfertas, ofertaReservaAtiva, especialidadeOfertaV4 } from "./v4-solicitacao-ofertas.js";
+import { makeOfertaWhatsapp } from "./v4-oferta-whatsapp.js";
 import fs from "fs";
 import { configurarModalidades, precificarModalidade, calcularUpgrade, calcularRepasse, tipoRelatorio } from "./v4-modalidades.js";
 import { permissoesPainelV4 } from "./painel-unificado-acesso.js";
@@ -9278,7 +9279,9 @@ const v4Ofertas=registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
   ocupados:async(m,ini,fim)=>listarOcupadosAgenda('especialistas',m.id,ini,fim),
   duracaoMin:ESP_DURACAO_MIN,
   conflito:buscarConflitoAgenda,config:v4ConfigEspecialista,preco:precificarModalidade,
-  sendMail:enviarAvisoOfertaV4,gateway:gatewayOfertaV4,confirmar:confirmarOfertaV4,enabled:v4OfertasEnabled});
+  sendMail:enviarAvisoOfertaV4,gateway:gatewayOfertaV4,confirmar:confirmarOfertaV4,enabled:v4OfertasEnabled,
+  // Julie avisa paciente só-telefone. Desligada até JULIE_OFERTA_V4_ENABLED=true e template cj24_horario_especialista_v1 aprovado.
+  whatsapp:makeOfertaWhatsapp({enabled:process.env.JULIE_OFERTA_V4_ENABLED==='true',token:process.env.JULIE_WHATSAPP_TOKEN||process.env.WHATSAPP_TOKEN,phoneId:process.env.JULIE_PHONE_NUMBER_ID,accountId:process.env.JULIE_WABA_ID})});
 setInterval(()=>v4Ofertas.reconciliar().catch(()=>{}),60000).unref();
 function catalogoV4Habilitado(){return v4OfertasEnabled()&&['pix','cartao'].some(m=>gatewayOfertaV4.ready(m));}
 registrarCatalogoV4(app,{pool,enabled:catalogoV4Habilitado,config:v4ConfigEspecialista,limiter:rlGeral});
