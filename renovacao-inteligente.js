@@ -55,7 +55,7 @@ export function requireBoundOrder(req,row,secret){
 
 // Julie may call this only after a successful, single-use OTP and a matching
 // registered sender. A signed handoff is not a patient login or a payment.
-export async function guidedAccount(pool,recipient,cpf,base){
+export async function guidedAccount(pool,recipient,cpf,base,allowNew=false){
  const p=phone(recipient),d=digits(cpf);if(!/^\d{10,11}$/.test(p)||!/^\d{11}$/.test(d))return null;
  const {rows}=await pool.query(`SELECT id,nome,email,cpf,tel FROM pacientes
  WHERE regexp_replace(COALESCE(cpf,''),'[^0-9]','','g')=$1
@@ -63,7 +63,7 @@ export async function guidedAccount(pool,recipient,cpf,base){
  if(rows.length!==1)return null;
  const account={...rows[0],cpf:d,tel:p,legacy:true};
  const [source]=await loadEligible(pool,account,null,base);
- return source?{...account,source}:null;
+ return source||allowNew?{...account,source}:null;
 }
 export async function prepareGuidedRenewal(pool,account,{secret,base,price=5990}){
  const db=await pool.connect();

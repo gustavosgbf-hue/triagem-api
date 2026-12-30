@@ -46,7 +46,8 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { issueRenewalAddressToken, installRenewalAddress } from "./renovacao-endereco.js";
 import { verifiedAccount, samePatient, loadEligible, installSmartRenewalHistory, requireBoundOrder, guidedAccount, prepareGuidedRenewal, installGuidedHandoff } from "./renovacao-inteligente.js";
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import {createMediaFetcher,privatePdfStorage,preparePrivatePdf,installPrivatePdf,readCapped,PDF_MAX} from "./julie-renovacao-pdf.js";
+import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import multer from "multer";
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from "crypto";
 import rateLimit from "express-rate-limit";
@@ -14324,7 +14325,7 @@ async function enviarEmailRenovacaoAdmin(at) {
         <h3 style="margin:18px 0 6px;color:#111">Questionário clínico</h3>
         <div style="background:#f0fdf4;border-left:4px solid #16a34a;border-radius:8px;padding:12px;color:#222;line-height:1.5">${linhasQuestionario || "Não recebido do formulário. Conferir receita anterior e informações disponíveis antes da decisão clínica."}</div>
         <h3 style="margin:18px 0 6px;color:#111">Anexos</h3>
-        <p>${anexos.receita_anterior ? `<a href="${anexos.receita_anterior}">Receita anterior</a>` : "Receita anterior não encontrada"}</p>
+        <p>${questionario.julie_pdf_privado===true ? "Receita anterior disponível apenas no painel médico autenticado." : anexos.receita_anterior ? `<a href="${anexos.receita_anterior}">Receita anterior</a>` : "Receita anterior não encontrada"}</p>
         ${anexos.documento ? `<p><a href="${anexos.documento}">Documento com foto</a></p>` : ""}
         ${at.tipo === "renovacao_fisica" ? `
           <h3 style="margin:18px 0 6px;color:#111">Envio</h3>
@@ -14469,7 +14470,7 @@ app.post("/api/renovacao/criar-pre", rlGeral, async (req, res) => {
     const tipoFila = tipo_renovacao === "fisica" ? "renovacao_fisica" : "renovacao_digital";
     const triagem = `RENOVAÇÃO DE RECEITA — ${tipo_renovacao.toUpperCase()}\n\nMedicamentos solicitados:\n${medicamentos}`;
     const qSafe = questionario && typeof questionario === "object" && !Array.isArray(questionario)
-      ? Object.fromEntries(Object.entries(questionario).filter(([key]) => !["endereco_residencial","renovacao_vinculada","pedido_origem_id","reutilizacao_documento"].includes(key))) : {};
+      ? Object.fromEntries(Object.entries(questionario).filter(([key]) => !["endereco_residencial","renovacao_vinculada","pedido_origem_id","reutilizacao_documento","julie_pdf_privado"].includes(key) && !(key==="origem_pedido"&&questionario[key]==="julie_recompra"))) : {};
     if(conta)qSafe.renovacao_vinculada=true;
     if(source){qSafe.pedido_origem_id=sourceId;qSafe.reutilizacao_documento=true;qSafe.mudanca_dose="Não";qSafe.efeitos_colaterais="Sem alteração informada";}
     const db=conta?await pool.connect():pool;
@@ -14535,6 +14536,7 @@ app.post("/api/renovacao/upload-anexo", rlUpload, upload.single("arquivo"), asyn
     if (!["jpg", "jpeg", "png", "webp", "pdf"].includes(ext)) return res.status(400).json({ ok: false, error: "Tipo de arquivo não permitido" });
     const check = await pool.query(`SELECT id,conta_paciente_id,questionario,pagamento_status FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
     if (!check.rowCount || !requireBoundOrder(req,check.rows[0],JWT_SECRET)) return res.status(404).json({ ok: false, error: "Renovação não encontrada" });
+    if(check.rows[0].questionario?.julie_pdf_privado===true)return res.sendStatus(409);
     if(check.rows[0].questionario?.renovacao_vinculada===true && check.rows[0].pagamento_status!=="pendente")return res.sendStatus(409);
     const key = `renovacao/${atendimentoId}/${tipo}-${randomUUID()}.${ext}`;
     await r2.send(new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key, Body: req.file.buffer, ContentType: req.file.mimetype }));
@@ -14593,6 +14595,7 @@ app.post("/api/renovacao/stripe/checkout-session", rlGeral, withBoundRenewalPaym
     if (!at || !requireBoundOrder(req,at,JWT_SECRET)) return res.status(404).json({ ok: false, error: "Solicitação de renovação não encontrada" });
     if (at.pagamento_status === "confirmado") return res.status(409).json({ ok: false, error: "Pagamento já confirmado", already_paid: true });
     if(at.questionario?.renovacao_vinculada===true&&at.pagbank_order_id)return res.status(409).json({ok:false,error:"Já existe Pix deste pedido. Confira o pagamento antes de mudar o meio."});
+    if(at.questionario?.julie_pdf_privado===true&&!juliePdfStorage)return res.sendStatus(503);
     if (!at.anexos_urls?.receita_anterior) return res.status(400).json({ ok: false, error: "Anexe a receita anterior antes do pagamento" });
 
     const expectedAmount = 5990;
@@ -14664,6 +14667,7 @@ app.post("/api/renovacao/pagbank/order", rlGeral, withBoundRenewalPayment(async 
     const q = await pool.query(`SELECT id,tipo,frete_valor,pagamento_status,pagbank_order_id,pagbank_qr_text,pagbank_qr_expira_em,conta_paciente_id,questionario,anexos_urls,stripe_checkout_session_id FROM fila_atendimentos WHERE id=$1 AND tipo LIKE 'renovacao_%'`, [atendimentoId]);
     if (!q.rowCount || !requireBoundOrder(req,q.rows[0],JWT_SECRET)) return res.status(404).json({ ok: false, error: "Renovação não encontrada" });
     const renovacao=q.rows[0];
+    if(renovacao.questionario?.julie_pdf_privado===true&&!juliePdfStorage)return res.sendStatus(503);
     if(renovacao.questionario?.renovacao_vinculada===true&&renovacao.stripe_checkout_session_id)return res.status(409).json({ok:false,error:"Já existe pagamento por cartão neste pedido. Confira a situação antes de mudar o meio."});
     if(renovacao.questionario?.renovacao_vinculada===true&&!renovacao.anexos_urls?.receita_anterior)return res.status(400).json({ok:false,error:"Anexe a receita anterior antes do pagamento."});
     if (renovacao.pagamento_status!=='pendente') return res.status(409).json({ok:false,error:'Pagamento já confirmado ou solicitação indisponível'});
@@ -15704,9 +15708,24 @@ const julieVerifyOtp=createJulieIdentityOtp(pool,{
   const data=await response.json().catch(()=>({}));
   if(!response.ok||!data.id)throw Error("julie_email_not_accepted");
 }});
+// Separate private bucket, separate scoped key, and encryption independent from public R2.
+const privatePdfBucket=process.env.JULIE_PDF_PRIVATE_BUCKET;
+let juliePdfStorage=null;
+if(privatePdfBucket&&privatePdfBucket!==process.env.R2_BUCKET_NAME&&process.env.JULIE_PDF_PRIVATE_ACCESS_KEY_ID&&process.env.JULIE_PDF_PRIVATE_SECRET_ACCESS_KEY&&process.env.JULIE_PDF_ENCRYPTION_KEY){
+ try{
+  const privateR2=new S3Client({region:'auto',endpoint:`https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,credentials:{accessKeyId:process.env.JULIE_PDF_PRIVATE_ACCESS_KEY_ID,secretAccessKey:process.env.JULIE_PDF_PRIVATE_SECRET_ACCESS_KEY}});
+  juliePdfStorage=privatePdfStorage({key:process.env.JULIE_PDF_ENCRYPTION_KEY,
+   put:(Key,Body)=>privateR2.send(new PutObjectCommand({Bucket:privatePdfBucket,Key,Body,ContentType:'application/octet-stream'})),
+   get:async Key=>{const r=await privateR2.send(new GetObjectCommand({Bucket:privatePdfBucket,Key}));return readCapped(r.Body,PDF_MAX+28)}});
+ }catch{console.warn('[JULIE_PDF] Private storage configuration unavailable')}
+}
+const juliePdfIntake=!!juliePdfStorage&&julieRenovacaoGuiadaAtiva&&process.env.JULIE_PDF_INTAKE_ENABLED==='true'&&process.env.JULIE_PDF_PANEL_READY==='true';
+installPrivatePdf(app,pool,{storage:juliePdfStorage,checkMedico,rateLimit:rlGeral,allowed:(req,row)=>
+ Number(row.medico_id)===Number(req.medicoId)||(String(req.medico?.email||'').toLowerCase()===String(ADMIN_MEDICO_EMAIL||'').toLowerCase()&&!!ADMIN_MEDICO_EMAIL)});
 const julieGuidedRenewal=createGuidedRenewal({enabled:julieRenovacaoGuiadaAtiva,verify:julieVerifyOtp,
-  lookup:(recipient,cpf)=>guidedAccount(pool,recipient,cpf,process.env.R2_PUBLIC_URL),
-  prepare:account=>prepareGuidedRenewal(pool,account,{secret:JWT_SECRET,base:process.env.R2_PUBLIC_URL,price:5990})});
+  lookup:(recipient,cpf)=>guidedAccount(pool,recipient,cpf,process.env.R2_PUBLIC_URL,juliePdfIntake),
+  prepare:account=>prepareGuidedRenewal(pool,account,{secret:JWT_SECRET,base:process.env.R2_PUBLIC_URL,price:5990}),
+  preparePdf:juliePdfIntake?(account,doc)=>preparePrivatePdf(pool,account,doc,{storage:juliePdfStorage,secret:JWT_SECRET,fetchMedia:createMediaFetcher({token:process.env.JULIE_WHATSAPP_TOKEN||process.env.WHATSAPP_TOKEN,phoneId:process.env.JULIE_PHONE_NUMBER_ID})}):null});
 const julieWhatsappCheckout = createJulieWhatsappCheckout(pool,{
   enabled:JULIE_WHATSAPP_PIX_ENABLED,
   canStart:juliePixAllowed,
@@ -15856,11 +15875,14 @@ app.post("/webhook", async (req, res) => {
         for (const message of value.messages || []) {
           let input = julieMessageText(message);
           const isFlowSubmission = message.type === "interactive" && message.interactive?.type === "nfm_reply";
-          if (!message.id || (typeof input !== "string" && !isFlowSubmission)) continue;
+          const isGuidedDocument=juliePdfIntake&&message.type==="document"&&!!message.document;
+          if (!message.id || (typeof input !== "string" && !isFlowSubmission&&!isGuidedDocument)) continue;
+          if(isGuidedDocument)input="__julie_pdf__";
           const from = julieTestNormalizePhone(message.from);
           if (!from) continue;
           const isTestSender = process.env.JULIE_TEST_MODE === "true" && from === allowed && process.env.JULIE_TEST_USE_PUBLIC !== "true";
           if (!isTestSender && !publicOn) continue;
+          if(isGuidedDocument&&isTestSender)continue;
           // Clinical answers are accepted only from the owner's signed, active Flow pilot.
           // Never copy Flow results into general reception or logs.
           if (isFlowSubmission && !isTestSender) continue;
@@ -15919,16 +15941,17 @@ app.post("/webhook", async (req, res) => {
             } catch (error) {
               console.warn("[JULIE_PUBLIC] Identity lookup unavailable", error?.code || error?.name);
             }
+            if(isGuidedDocument&&blocked)continue;
             if (blocked && !(await julieWhatsappCheckout.isActivePaid(from))) continue;
-            state = await julieWhatsappCheckout.handle(from,message.from,input,message.id);
+            state = isGuidedDocument?null:await julieWhatsappCheckout.handle(from,message.from,input,message.id);
             if(!state){
               state=await juliePublicReception.handle(from,input);
               if(!state.pause&&!['support','urgent','human','human_paused','consent_prompt','rate_limited','unavailable','unsupported'].includes(state.kind)){
-                const guided=await julieGuidedRenewal(from,message.from,input,{start:state.kind==='renewal'});
-                if(guided)state=guided;
+                const guided=await julieGuidedRenewal(from,message.from,input,{start:state.kind==='renewal',document:isGuidedDocument?message.document:null});
+                if(guided)state=guided;else if(isGuidedDocument)state=null;
               }else await julieGuidedRenewal(from,message.from,'cancelar');
             }
-            console.info("[JULIE_PUBLIC] Reception intent", { kind: state.kind, replied: !!state.reply });
+            console.info("[JULIE_PUBLIC] Reception intent", { kind: state?.kind, replied: !!state?.reply });
           }
           if (!state?.reply) continue;
           if(state.qrUrl && (!isTestSender || (ownerPaymentReply && state.ownerPilotImage && julieOwnerRealEnabled))) {
