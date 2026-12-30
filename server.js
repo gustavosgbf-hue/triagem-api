@@ -1618,6 +1618,14 @@ let googleAdsAlertaOauthEm = 0;
 async function alertarGoogleAdsDesconectado(erro) {
   if (Date.now() - googleAdsAlertaOauthEm < 24 * 3600_000) return;
   googleAdsAlertaOauthEm = Date.now();
+  // Trava no banco: vale entre instâncias e reinícios (1 e-mail por dia no total).
+  try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS alertas_sistema (chave text PRIMARY KEY, enviado_em timestamptz NOT NULL)`);
+    const r = await pool.query(`INSERT INTO alertas_sistema (chave, enviado_em) VALUES ('google_ads_oauth', now())
+      ON CONFLICT (chave) DO UPDATE SET enviado_em = now() WHERE alertas_sistema.enviado_em < now() - interval '24 hours'
+      RETURNING chave`);
+    if (!r.rowCount) return;
+  } catch (_) { return; }
   const RESEND_KEY = process.env.RESEND_API_KEY;
   if (!RESEND_KEY) return;
   const api = process.env.API_URL || "https://triagem-api.onrender.com";
