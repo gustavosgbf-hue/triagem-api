@@ -34,6 +34,7 @@ import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.
 import { renderJuliePixCard } from "./julie-pix-card.js";
 import { parsePilotFlowResponse } from "./julie-native-flow.js";
 import { createJulieIdentityOtp } from "./julie-identity-otp.js";
+import { createGuidedRenewal } from "./julie-renovacao-guiada.js";
 import QRCode from "qrcode";
 import { createJulieTemplateDispatcher } from "./julie-postcare-dispatch.js";
 import { registerJulieCompletedRenewal } from "./julie-renewal-hook.js";
@@ -44,7 +45,7 @@ import pg from "pg";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { issueRenewalAddressToken, installRenewalAddress } from "./renovacao-endereco.js";
-import { verifiedAccount, samePatient, loadEligible, installSmartRenewalHistory, requireBoundOrder } from "./renovacao-inteligente.js";
+import { verifiedAccount, samePatient, loadEligible, installSmartRenewalHistory, requireBoundOrder, guidedAccount, prepareGuidedRenewal, installGuidedHandoff } from "./renovacao-inteligente.js";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import multer from "multer";
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from "crypto";
@@ -14430,6 +14431,8 @@ const enderecoResidencialRenovacaoAtivo = process.env.RENOVACAO_ENDERECO_POS_PAG
 const renovacaoInteligenteAtiva = process.env.RENOVACAO_INTELIGENTE_ENABLED === 'true';
 installSmartRenewalHistory(app,pool,{enabled:renovacaoInteligenteAtiva,secret:JWT_SECRET,base:process.env.R2_PUBLIC_URL,rateLimit:rlGeral});
 installRenewalAddress(app, pool, { secret: JWT_SECRET, enabled: enderecoResidencialRenovacaoAtivo, rateLimit: rlGeral });
+const julieRenovacaoGuiadaAtiva=renovacaoInteligenteAtiva&&process.env.JULIE_RENOVACAO_GUIADA_ENABLED==="true";
+installGuidedHandoff(app,pool,{enabled:julieRenovacaoGuiadaAtiva,secret:JWT_SECRET,rateLimit:rlGeral,addressToken:enderecoResidencialRenovacaoAtivo?id=>issueRenewalAddressToken(id,JWT_SECRET):null});
 
 app.post("/api/renovacao/criar-pre", rlGeral, async (req, res) => {
   try {
@@ -15701,6 +15704,9 @@ const julieVerifyOtp=createJulieIdentityOtp(pool,{
   const data=await response.json().catch(()=>({}));
   if(!response.ok||!data.id)throw Error("julie_email_not_accepted");
 }});
+const julieGuidedRenewal=createGuidedRenewal({enabled:julieRenovacaoGuiadaAtiva,verify:julieVerifyOtp,
+  lookup:(recipient,cpf)=>guidedAccount(pool,recipient,cpf,process.env.R2_PUBLIC_URL),
+  prepare:account=>prepareGuidedRenewal(pool,account,{secret:JWT_SECRET,base:process.env.R2_PUBLIC_URL,price:5990})});
 const julieWhatsappCheckout = createJulieWhatsappCheckout(pool,{
   enabled:JULIE_WHATSAPP_PIX_ENABLED,
   canStart:juliePixAllowed,
@@ -15915,7 +15921,13 @@ app.post("/webhook", async (req, res) => {
             }
             if (blocked && !(await julieWhatsappCheckout.isActivePaid(from))) continue;
             state = await julieWhatsappCheckout.handle(from,message.from,input,message.id);
-            if(!state)state = await juliePublicReception.handle(from, input);
+            if(!state){
+              state=await juliePublicReception.handle(from,input);
+              if(!state.pause&&!['support','urgent','human','human_paused','consent_prompt','rate_limited','unavailable','unsupported'].includes(state.kind)){
+                const guided=await julieGuidedRenewal(from,message.from,input,{start:state.kind==='renewal'});
+                if(guided)state=guided;
+              }else await julieGuidedRenewal(from,message.from,'cancelar');
+            }
             console.info("[JULIE_PUBLIC] Reception intent", { kind: state.kind, replied: !!state.reply });
           }
           if (!state?.reply) continue;

@@ -25,3 +25,18 @@ test('only internal issued PDF, never client-supplied or external URLs',async()=
  const pool={query:async(q,args)=>{assert.deepEqual(args,[1,a.cpf,a.tel,false,42]);assert.match(q,/f.id=\$5/);return {rows:[{id:42,renovacao_receita_url:'https://evil.test/a.pdf'}]}}};
  assert.deepEqual(await loadEligible(pool,{...a,legacy:false},42,'https://files.test'),[]);
 });
+import express from 'express';
+import {installGuidedHandoff} from './renovacao-inteligente.js';
+test('Julie checkout handoff cannot be redeemed by another authenticated account',async()=>{
+ const accounts={1:a,2:{...a,id:2}};
+ const pool={query:async(q,[id])=>{
+ if(q=== 'SELECT id,nome,email,cpf,tel FROM pacientes WHERE id=$1 LIMIT 1')return {rows:[accounts[id]]};
+ assert.match(q,/conta_paciente_id=\$2/);return {rows:[{id:55,nome:'Paciente fictício'}]};
+ }};
+ const app=express();app.use(express.json());
+ installGuidedHandoff(app,pool,{enabled:true,secret,rateLimit:(_q,_s,n)=>n()});
+ const server=app.listen(0);const url='http://localhost:'+server.address().port+'/api/paciente/renovacao-inteligente/retomar';
+ const handoff=jwt.sign({tipo:'renovacao_handoff',id:55,owner:1},secret,{expiresIn:'10m'});
+ const redeem=(id,h)=>fetch(url,{method:'POST',headers:{...req(id).headers,'content-type':'application/json'},body:JSON.stringify({handoff:h})});
+ try{assert.equal((await redeem(2,handoff)).status,404);assert.equal((await redeem(1,handoff+'z')).status,404);assert.equal((await redeem(1,handoff)).status,200);}finally{server.close()}
+});
