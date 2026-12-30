@@ -18,7 +18,7 @@ test('one directory preserves published fixed cards, new verified visible profil
  assert.equal(current.length,6);assert(current.some(p=>p.name==='Dra. Exemplo Pediatra'));
  assert.equal(current.at(-1).key,'pediatria');assert.equal(current.at(-1).area,'Pediatria');assert(!current.at(-1).agendavel);
  assert.match(specialistReply(current,'all').reply,/Dra\. Exemplo Pediatra/);assert.match(specialistReply(current,'all').reply,/Pediatria/);
- assert.match(specialistReply([current.at(-1)],'pediatria').reply,/sem horários agendáveis confirmados/);
+ assert.match(specialistReply([current.at(-1)],'pediatria').reply,/Sem horários abertos agora/);
  assert.equal(chaveVitrine('Medicina de Família e Comunidade'),'medicina-de-familia-e-comunidade');
 });
 test('verified existing fixed identity replaces seed; only explicit despublication suppresses it',()=>{
