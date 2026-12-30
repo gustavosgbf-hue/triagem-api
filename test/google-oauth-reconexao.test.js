@@ -21,6 +21,7 @@ test('link e callback guardam token e passam a valer', async () => {
   assert.equal(r.refreshTokenPara('cid', 'ENV'), 'RT');
   assert.equal(r.refreshTokenPara('outro', 'ENV'), 'ENV');
   assert.equal(conectou, 1);
+  assert.deepEqual(r.credencial(), { clientId: 'cid', clientSecret: 'sec', refreshToken: 'RT' });
   const ins = q.find(([s]) => /INSERT INTO google_oauth_tokens/.test(s));
   assert.ok(ins && !ins[1].includes('RT'));
 });

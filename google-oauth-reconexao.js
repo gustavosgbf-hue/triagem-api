@@ -43,6 +43,9 @@ export function createGoogleOauthReconexao(pool, { segredo, clientId, clientSecr
   function refreshTokenPara(idCliente, padrao) {
     return atual && atual.clientId === idCliente ? atual.refreshToken : padrao;
   }
+  function credencial() {
+    return atual && atual.clientId === clientId ? { clientId, clientSecret, refreshToken: atual.refreshToken } : null;
+  }
   function urlAutorizacao() {
     if (!clientId || !clientSecret) throw new Error("client_google_nao_configurado");
     const state = jwt.sign({ g: "ads" }, segredo, { expiresIn: "15m" });
@@ -81,5 +84,5 @@ export function createGoogleOauthReconexao(pool, { segredo, clientId, clientSecr
       catch (e) { console.warn("[GOOGLE_OAUTH] callback falhou", e.message); res.status(400).send(pagina("Não deu certo. Gere um novo link e tente de novo.")); }
     });
   }
-  return { carregar, refreshTokenPara, urlAutorizacao, concluir, registrar, redirectUri };
+  return { carregar, refreshTokenPara, credencial, urlAutorizacao, concluir, registrar, redirectUri };
 }

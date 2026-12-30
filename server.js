@@ -1597,8 +1597,9 @@ let googleDataManagerTokenCache = { token: "", expiresAt: 0 };
 // Reconexão do Google Ads pelo navegador (token guardado criptografado no banco).
 const googleOauthReconexao = createGoogleOauthReconexao(pool, {
   segredo: process.env.JWT_SECRET,
-  clientId: process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || process.env.GOOGLE_ADS_CLIENT_ID || "",
-  clientSecret: process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || process.env.GOOGLE_ADS_CLIENT_SECRET || "",
+  // Client do projeto ConsultaJa24h (app publicado em produção, callback registrado).
+  clientId: process.env.GOOGLE_ADS_CLIENT_ID || process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || "",
+  clientSecret: process.env.GOOGLE_ADS_CLIENT_ID ? (process.env.GOOGLE_ADS_CLIENT_SECRET || "") : (process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || ""),
   apiUrl: process.env.API_URL || "https://triagem-api.onrender.com",
   jwt,
   aoConectar: () => {
@@ -1634,9 +1635,11 @@ async function alertarGoogleAdsDesconectado(erro) {
 function googleDataManagerConfig() {
   const customerId = normalizarGoogleAdsCustomerId(process.env.GOOGLE_DATA_MANAGER_CUSTOMER_ID || process.env.GOOGLE_ADS_CUSTOMER_ID);
   const conversionActionId = limitarTexto(process.env.GOOGLE_DATA_MANAGER_CONVERSION_ACTION_ID || process.env.GOOGLE_ADS_CONVERSION_ACTION_ID, 80);
-  const clientId = process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || process.env.GOOGLE_ADS_CLIENT_ID || "";
-  const clientSecret = process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || process.env.GOOGLE_ADS_CLIENT_SECRET || "";
-  const refreshToken = googleOauthReconexao.refreshTokenPara(clientId, process.env.GOOGLE_DATA_MANAGER_REFRESH_TOKEN || process.env.GOOGLE_ADS_REFRESH_TOKEN || "");
+  // Se houve reconexão pelo navegador, usa essa credencial inteira (client + token guardado).
+  const salva = googleOauthReconexao.credencial();
+  const clientId = salva?.clientId || process.env.GOOGLE_DATA_MANAGER_CLIENT_ID || process.env.GOOGLE_ADS_CLIENT_ID || "";
+  const clientSecret = salva?.clientSecret || process.env.GOOGLE_DATA_MANAGER_CLIENT_SECRET || process.env.GOOGLE_ADS_CLIENT_SECRET || "";
+  const refreshToken = salva?.refreshToken || process.env.GOOGLE_DATA_MANAGER_REFRESH_TOKEN || process.env.GOOGLE_ADS_REFRESH_TOKEN || "";
   const enabled = envBool("GOOGLE_DATA_MANAGER_ENABLED", false);
   const missing = [];
   if (!customerId) missing.push("GOOGLE_DATA_MANAGER_CUSTOMER_ID");
