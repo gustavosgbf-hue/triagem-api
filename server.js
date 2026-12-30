@@ -29,6 +29,7 @@ import { createJuliePostcare, isJulieOptIn, isJulieOptOut, julieMessageText } fr
 import { resolveJulieIdentity } from "./julie-identity.js";
 import { createJuliePublicReception, julieManualEchoes } from "./julie-public.js";
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
+import { createJulieLembrete } from "./julie-lembrete.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
 import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.js";
 import { renderJuliePixCard } from "./julie-pix-card.js";
@@ -15567,6 +15568,9 @@ async function julieSendOfficial(to, payload) {
   return data.messages[0].id;
 }
 const julieSendText=(to,body)=>julieSendOfficial(to,{type:"text",text:{body}});
+// Um lembrete por WhatsApp para quem demonstrou interesse e parou (janela de 24h, mensagem livre). JULIE_LEMBRETE_ENABLED=true liga.
+const julieLembrete = createJulieLembrete(pool, { enabled: process.env.JULIE_LEMBRETE_ENABLED === "true", send: julieSendOfficial });
+julieLembrete.start();
 // Explicit owner-only REAL payment pilot; separate records and references, default OFF.
 const julieOwnerRealEnabled = process.env.JULIE_OWNER_PAYMENT_REAL_ENABLED === "true" &&
   process.env.JULIE_TEST_MODE === "true" && process.env.JULIE_TEST_USE_PUBLIC !== "true";
@@ -15833,6 +15837,7 @@ app.post("/webhook", async (req, res) => {
             state = await julieWhatsappCheckout.handle(from,message.from,input,message.id);
             if(!state)state = await juliePublicReception.handle(from, input);
             console.info("[JULIE_PUBLIC] Reception intent", { kind: state.kind, replied: !!state.reply });
+            if (state?.reply) julieLembrete.registrar(from, message.from, state.kind).catch(()=>{});
           }
           if (!state?.reply) continue;
           if(state.qrUrl && (!isTestSender || (ownerPaymentReply && state.ownerPilotImage && julieOwnerRealEnabled))) {
