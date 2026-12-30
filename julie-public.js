@@ -90,7 +90,7 @@ function reconhecerAreaPublicada(text,rows){
  }
  return null;
 }
-export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false}={}) {
+export function publicJulieReply(input, paused=false, {greeted=false,whatsappEnabled=false,smartRenewal=false}={}) {
   const t=normalize(input);
   if (!t || t.length>1500) return {kind:"unsupported",reply:null,pause:false};
   if (explicitMenu(t)) return menu(greeted);
@@ -111,7 +111,7 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
   if (/\b(novidades|receber mensagens|receber ofertas|quero receber|promocoes)\b/.test(t))
     return buttons("Quer receber mensagens ocasionais da ConsultaJá24h sobre o aplicativo e os serviços? É opcional, e para cancelar é só enviar PARAR.","consent_prompt",[["julie_optin","Sim, quero receber"],["julie_menu","Agora não"]]);
   if (/^(julie_renovacao)$|\b(renovar|renovacao|receita anterior|receita controlada|receita azul|receita amarela|receita medica)\b/.test(t))
-    return link("A renovação de receita é feita pelo site: você envia a receita anterior e um médico avalia o seu caso. Toque abaixo para começar.","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
+    return link(smartRenewal ? "Posso te ajudar com a renovação. Entre na sua conta pelo site: se o PDF anterior estiver disponível, você poderá reaproveitá-lo após confirmar que nada mudou. Se houve mudanças, envie a receita atualizada pelo formulário seguro. Não envie documentos por aqui. Um médico avalia cada pedido." : "A renovação de receita é feita pelo site: você envia a receita anterior e um médico avalia o seu caso. Toque abaixo para começar.","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
   if (/^(julie_especialistas)$|\b(especialista|psiquiatra|cardiologista|dermatologista|especialidades|agendamento|agendar|rqe)\b/.test(t))
     return buttons("Vou ver os especialistas e horários disponíveis.","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
   if (/\b(avaliar|avaliacao do aplicativo|avaliar app|deixar avaliacao)\b/.test(t))
@@ -170,7 +170,7 @@ export function createJuliePublicReception(pool, {lookupSpecialists,whatsappEnab
     // Never release an explicit/manual human handoff on a timer.
     const idle=!row.paused && Number.isFinite(lastActivity) && Date.now()-lastActivity>=JULIE_RECEPTION_IDLE_MS;
     const currentSpecialty=idle ? null : row.last_specialty;
-    let response = publicJulieReply(text, row.paused, {greeted:row.greeted && !idle,whatsappEnabled:enabledHere});
+    let response = publicJulieReply(text, row.paused, {greeted:row.greeted && !idle,whatsappEnabled:enabledHere,smartRenewal:process.env.RENOVACAO_INTELIGENTE_ENABLED==="true"});
     const said = normalize(text);
     const explicit = specialistIntent(text);
     const followup = currentSpecialty && /\b(agora|hoje|amanha|proximo|proximos|horario|horarios|tem vaga|quanto custa|preco|valor|rqe|crm|medico|medica)\b/.test(said);

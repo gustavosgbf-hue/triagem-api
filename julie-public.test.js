@@ -180,3 +180,5 @@ test("menu live lookup picks newly published area with no manual intent rule",as
  await worker.handle("synthetic","preciso falar com um atendente");
  assert.equal((await worker.handle("synthetic","julie_especialistas")).reply,null);
 });
+
+ test("smart renewal directs to authenticated website without revealing history",()=>{const r=publicJulieReply("Quero renovar minha receita",false,{smartRenewal:true});assert.equal(r.kind,"renewal");assert.match(r.reply,/Entre na sua conta/);assert.match(r.reply,/Não envie documentos/);});
