@@ -9724,11 +9724,10 @@ app.patch('/api/especialista/perfil', authEspecialista, async (req, res) => {
     const updates=[],params=[];
     if(nome_exibicao!==undefined){params.push(nome_exibicao.trim());updates.push('nome_exibicao=$'+params.length);}
     if(bio!==undefined){params.push(bio.trim());updates.push('bio=$'+params.length);}
-    // Atualizações pessoais retiram o perfil de publicação até revisão administrativa.
-    updates.push('visivel=false');
+    // Nome e apresentação entram direto; não tiram o perfil do site (decisão do admin, 30/12/2026).
     params.push(req.especialistaId);
     const {rows}=await pool.query(`UPDATE especialistas SET ${updates.join(',')} WHERE id=$${params.length} RETURNING id,nome_exibicao,especialidade,visivel`,params);
-    return res.json({ok:true,especialista:rows[0],revisao_necessaria:true});
+    return res.json({ok:true,especialista:rows[0],revisao_necessaria:false});
   } catch(e){return res.status(500).json({ok:false,error:'Erro ao atualizar perfil.'});}
 });
 
@@ -9764,7 +9763,8 @@ app.post('/api/especialista/foto', authEspecialista, uploadEsp, async (req, res)
       ContentType: req.file.mimetype,
     }));
     const foto_url = `${process.env.R2_PUBLIC_URL}/${key}`;
-    await pool.query(`UPDATE especialistas SET foto_url = $1, visivel = false WHERE id = $2`, [foto_url, req.especialistaId]);
+    // Foto nova entra direto, sem tirar o médico do site.
+    await pool.query(`UPDATE especialistas SET foto_url = $1 WHERE id = $2`, [foto_url, req.especialistaId]);
     return res.json({ ok: true, url: foto_url, foto_url });
   } catch(e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
