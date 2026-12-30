@@ -70,10 +70,10 @@ export function specialistReply(rows, specialty) {
       e.credentials||(e.crm?"CRM-"+(e.uf||"")+" "+e.crm+(e.rqe?" · RQE "+e.rqe:""):""),
       priceLines,
       times.length?"Próximos horários: "+times.map(x=>format.format(new Date(x))).join(" · "):
-        "Perfil publicado; sem horários agendáveis confirmados no momento."
+        "Sem horários abertos agora. Toque em Falar com equipe para ser avisado quando abrir."
     ].filter(Boolean).join("\n");
   });
-  const prefix="Estas são as opções que encontrei no catálogo: 💚\n\n";
+  const prefix="Estes são os especialistas disponíveis:\n\n";
   const shown=[];
   for(const part of parts){
     if((prefix+[...shown,part].join("\n\n")+note).length>1024)break;
@@ -98,30 +98,30 @@ export function publicJulieReply(input, paused=false, {greeted=false,whatsappEna
   if (/\b(dor no peito|falta de ar intensa|nao consigo respirar|avc|infarto|convulsao|suicid\w*|me matar|nao quero viver|desmaio|hemorragia)\b/.test(t))
     return {kind:"urgent",pause:true,reply:"Se há risco imediato, procure um pronto-socorro ou ligue 192 (SAMU). O WhatsApp não substitui atendimento de urgência."};
   if (/^(julie_humano)$|\b(humano|atendente|falar com alguem|falar com uma pessoa|reclamacao|reclamar|suporte humano)\b/.test(t))
-    return {kind:"human",pause:true,reply:"Entendi. Vou pausar minhas respostas automáticas para que você converse com a equipe por aqui. Para voltar à Julie, escreva MENU. 💚"};
+    return {kind:"human",pause:true,reply:"Certo! Vou chamar a equipe para falar com você por aqui. Para voltar à Julie, escreva MENU."};
   const buyingRenewal = /\b(renovar|renovacao|quero uma receita nova)\b/.test(t);
   const existingProblem = /\b(paguei|pagamento|cobrou|cobranca|estorno|reembolso|devolucao|atrasou|nao chegou|nao recebi|acompanhar|pendente|demora|ja solicitei|ja paguei)\b/.test(t);
   const support = existingProblem || (!buyingRenewal && /\b(meu atendimento|meu pedido|minha receita|meu atestado|preciso de ajuda com meu atendimento|julie_acompanhar)\b/.test(t));
   if (support)
-    return {kind:"support",pause:true,reply:"Entendi que você precisa de ajuda com um atendimento existente. Não faça outro pagamento. Vou pausar minhas respostas para a equipe te atender por aqui. Para voltar à Julie, escreva MENU. 💚"};
+    return {kind:"support",pause:true,reply:"Entendi, é sobre um atendimento que você já tem. Se já pagou, não precisa pagar de novo. Vou chamar a equipe para te atender por aqui. Para voltar à Julie, escreva MENU."};
   if (/\b(falar|conversar|chamar)\b.{0,24}\b(dr|dra|doutor|doutora|medico|medica)\b/.test(t))
-    return buttons("É sobre uma consulta que você já realizou ou gostaria de iniciar um novo atendimento? 💚","doctor_contact",[["julie_acompanhar","Minha consulta"],["julie_consulta","Nova consulta"],["julie_menu","Menu principal"]]);
+    return buttons("É sobre uma consulta que você já fez ou quer começar uma nova?","doctor_contact",[["julie_acompanhar","Minha consulta"],["julie_consulta","Nova consulta"],["julie_menu","Menu principal"]]);
   if (/\b(dosagem|posologia|qual remedio|qual medicamento|sintomas?|diagnostico|febre|dor de|gravidez|prescrever|tratamento|receitar)\b/.test(t))
-    return buttons("Questões clínicas devem ser avaliadas por um médico. Em caso de urgência, procure atendimento presencial. Deseja iniciar uma consulta?","medical",[["julie_consulta","Iniciar consulta"],["julie_humano","Falar com equipe"]]);
+    return buttons("Essa dúvida precisa ser avaliada por um médico. Em caso de urgência, procure atendimento presencial. Quer começar uma consulta agora?","medical",[["julie_consulta","Iniciar consulta"],["julie_humano","Falar com equipe"]]);
   if (/\b(novidades|receber mensagens|receber ofertas|quero receber|promocoes)\b/.test(t))
-    return {kind:"consent_prompt",pause:false,reply:"Se deseja receber mensagens ocasionais da ConsultaJá24h sobre aplicativo e serviços, responda exatamente:\n\nAUTORIZO MENSAGENS DA CONSULTAJÁ24H SOBRE APLICATIVO E SERVIÇOS\n\nÉ opcional. Para cancelar, envie PARAR."};
+    return buttons("Quer receber mensagens ocasionais da ConsultaJá24h sobre o aplicativo e os serviços? É opcional, e para cancelar é só enviar PARAR.","consent_prompt",[["julie_optin","Sim, quero receber"],["julie_menu","Agora não"]]);
   if (/^(julie_renovacao)$|\b(renovar|renovacao|receita anterior|receita controlada|receita azul|receita amarela|receita medica)\b/.test(t))
-    return link("Você pode solicitar renovação de receita pelo site, anexando a receita anterior quando necessário. A renovação depende da avaliação médica. 💚","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
+    return link("A renovação de receita é feita pelo site: você envia a receita anterior e um médico avalia o seu caso. Toque abaixo para começar.","renewal","Renovar receita",JULIE_PUBLIC_LINKS.renewal);
   if (/^(julie_especialistas)$|\b(especialista|psiquiatra|cardiologista|dermatologista|especialidades|agendamento|agendar|rqe)\b/.test(t))
-    return buttons("Vou consultar os profissionais e horários disponíveis. 💚","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
+    return buttons("Vou ver os especialistas e horários disponíveis.","specialists",[["julie_humano","Falar com equipe"],["julie_menu","Voltar ao menu"]]);
   if (/\b(avaliar|avaliacao do aplicativo|avaliar app|deixar avaliacao)\b/.test(t))
     return link("Obrigada por compartilhar sua experiência! Sua avaliação ajuda a melhorar nosso aplicativo. 💚","review","Avaliar aplicativo",JULIE_PUBLIC_LINKS.review);
   if (/^(julie_app)$|\b(iphone|ios|android|baixar|instalar|aplicativo|app|play store|app store)\b/.test(t))
-    return link("O aplicativo ConsultaJá24h é gratuito para instalar. Escolha a loja do seu celular pelo botão abaixo. 💚","app","Baixar aplicativo",JULIE_PUBLIC_LINKS.app);
+    return link("O aplicativo ConsultaJá24h é gratuito. Toque abaixo para baixar.","app","Baixar aplicativo",JULIE_PUBLIC_LINKS.app);
   if (/^(julie_site)$|\b(pelo site|pelo navegador|consultar pelo site)\b/.test(t))
-    return link("Pode começar pelo navegador, sem instalar nada. 💚","site","Consultar pelo site",JULIE_PUBLIC_LINKS.consultation);
+    return link("Pode começar pelo site, sem instalar nada. Leva cerca de 1 minuto.","site","Consultar pelo site",JULIE_PUBLIC_LINKS.consultation);
   if (/^(julie_whatsapp|continuar por aqui)$|\b(tudo pelo whatsapp|pix aqui|consulta aqui)\b/.test(t))
-    return buttons("Posso orientar você por aqui, mas o pagamento e a consulta médica ainda precisam começar pelo aplicativo ou pelo site. Não vou gerar Pix neste chat antes de termos o fluxo completo e seguro.","whatsapp_not_ready",[["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
+    return buttons("Para começar a consulta, escolha abaixo. Pelo site leva cerca de 1 minuto, sem instalar nada.","whatsapp_not_ready",[["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
   if (/^(julie_consulta)$|\b(preco|valor|quanto custa|consulta|consultar|medico online|atendimento online|pix|cartao|comecar)\b/.test(t))
     return buttons("A consulta clínica online custa R$ 49,90, sem mensalidade. 💚\n\nComo prefere começar?","consultation",whatsappEnabled ? [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_whatsapp","Continuar aqui"]] : [["julie_app","Baixar aplicativo"],["julie_site","Consultar pelo site"],["julie_menu","Voltar ao menu"]]);
   // An already greeted contact should never receive a generic menu for an unknown reply.

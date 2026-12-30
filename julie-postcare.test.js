@@ -33,6 +33,7 @@ test("optout recognizes button and text without false positives",()=>{
 });
 test("explicit WhatsApp optin requires precise affirmative message and saves evidence",async()=>{
   assert.equal(isJulieOptIn("AUTORIZO MENSAGENS DA CONSULTAJÁ24H SOBRE APLICATIVO E SERVIÇOS"),true);
+  assert.equal(isJulieOptIn("julie_optin"),true);
   assert.equal(isJulieOptIn("sim"),false);
   const pool=fakePool(false);const worker=createJuliePostcare(pool);
   assert.equal(await worker.optIn("5598991344646","wamid-confirmed","1790000000"),true);

@@ -59,7 +59,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     return button("wa_name","Podemos iniciar a consulta por aqui! 💚\n\nConsulta clínica por chat: R$ 49,90. Primeiro, me diga o *nome completo do paciente*.\n\nSe é para outra pessoa ou precisa de consulta especializada, use o site.\n"+siteUrl+"/consulta/",back);
   }
   async function paymentPending(row) {
-    if(row.stage==="charging") return button("wa_charging","Estou preparando seu Pix. Não gere uma segunda cobrança. Se não receber o código, fale com nossa equipe.",[["julie_humano","Falar com equipe"]]);
+    if(row.stage==="charging") return button("wa_charging","Estou preparando seu Pix, só um instante.",[["julie_humano","Falar com equipe"]]);
     if(row.stage==="payment_review")return button("wa_payment_review","Não consegui confirmar se o banco criou a cobrança. Para evitar duplicidade, não vou gerar outro Pix por aqui. Nossa equipe precisa verificar.",[["julie_humano","Falar com equipe"]]);
     const at=row.atendimento_id && (await pool.query("SELECT pagbank_qr_text,pagbank_qr_expira_em,pagamento_status FROM fila_atendimentos WHERE id=$1",[row.atendimento_id])).rows[0];
     if(at?.pagamento_status==="confirmado")return button("wa_paid","Seu pagamento foi identificado. O médico seguirá com seu atendimento por aqui. 💚");
@@ -67,7 +67,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     return button("wa_expired","Seu Pix anterior não está mais válido ou ainda não foi confirmado. Não faça outro pagamento antes de verificarmos o pedido. Vou direcionar você à equipe.",[["julie_humano","Falar com equipe"]]);
   }
   function pixResponse(id,code,name) {
-    const reply="Pix gerado para "+name+" ✅\n*Consulta por chat: R$ 49,90*\n\n*Pix copia e cola:*\n"+code+"\n\nA confirmação é automática pelo PagBank. Não é necessário enviar comprovante e não gere outro Pix.";
+    const reply="Pix gerado para "+name+" ✅\n*Consulta por chat: R$ 49,90*\n\n*Pix copia e cola:*\n"+code+"\n\nA confirmação é automática, não precisa mandar comprovante.";
     return {...button("wa_pix",reply),qrUrl:qrLink ? qrLink(id) : null};
   }
   async function createPix(phone) {
@@ -129,11 +129,11 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     if(t==="julie_humano" && !["paid","active"].includes(row.stage))return null;
     if((t==="julie_menu"||t==="menu") && ["name","cpf","verify","verify_code","complaint","confirm"].includes(row.stage)){
       await update(phone,"closed");
-      return button("wa_cancel","Combinado! Nenhuma cobrança foi criada. Para outras opções, escreva MENU.");
+      return button("wa_cancel","Combinado! Quando quiser, escreva MENU.");
     }
     if(t==="julie_wa_cancel" && ["name","cpf","verify","verify_code","complaint","confirm"].includes(row.stage)) {
       await update(phone,"closed");
-      return button("wa_cancel","Tudo certo! Não foi gerada nenhuma cobrança. Quando precisar, escreva MENU.");
+      return button("wa_cancel","Tudo certo! Quando precisar, escreva MENU.");
     }
     if(["charging","awaiting_payment","payment_review"].includes(row.stage)) {
       if(row.stage==="payment_review")return button("wa_payment_review","Seu pedido está em verificação. Não vou gerar outra cobrança.",[["julie_humano","Falar com equipe"]]);
@@ -142,7 +142,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
     if(["paid","active"].includes(row.stage)) {
       if(t==="julie_menu"||t==="menu")return button("wa_active","Seu atendimento está em andamento por aqui. Pode enviar sua mensagem ao médico.");
       if(t==="julie_humano")return button("wa_active","Este chat está vinculado ao seu atendimento. Se precisa de apoio administrativo, escreva AJUDA.");
-      if(t==="ajuda")return button("wa_active_help","Seu atendimento foi pago. Não faça outro Pix. Se precisar de suporte administrativo, fale com a equipe pelo canal de suporte da ConsultaJá24h.");
+      if(t==="ajuda")return button("wa_active_help","Seu atendimento já está pago. Se precisar de suporte, fale com a equipe pelo canal de suporte da ConsultaJá24h.");
       if(!messageId)return null;
       const client=await pool.connect();
       try {
@@ -150,7 +150,7 @@ export function createJulieWhatsappCheckout(pool,{enabled=false,createOrder,send
         const status=await client.query(`SELECT f.status FROM fila_atendimentos f
           JOIN julie_wa_sessions s ON s.atendimento_id=f.id WHERE s.phone_key=$1 AND s.stage IN ('paid','active')
           AND f.pagamento_status='confirmado' AND f.status IN ('triagem','aguardando','assumido')`,[phone]);
-        if(!status.rowCount){await client.query("ROLLBACK");return button("wa_unavailable","Não consegui vincular esta mensagem a um atendimento ativo. Não faça novo pagamento; fale com a equipe.");}
+        if(!status.rowCount){await client.query("ROLLBACK");return button("wa_unavailable","Não encontrei um atendimento ativo para esta mensagem. Fale com a equipe que a gente resolve.");}
         const claim=await client.query(`INSERT INTO julie_wa_message_ids(provider_id,atendimento_id)
           VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING provider_id`,[messageId,row.atendimento_id]);
         if(claim.rowCount)await client.query(`INSERT INTO mensagens(atendimento_id,autor,autor_id,texto)

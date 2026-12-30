@@ -16,7 +16,7 @@ export function isJulieOptOut(value) {
 export function isJulieOptIn(value) {
   const clean = String(value ?? "").trim().toLowerCase().normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "").replace(/[!?.]+$/g, "").trim();
-  return clean === "autorizo mensagens da consultaja24h sobre aplicativo e servicos";
+  return clean === "julie_optin" || clean === "autorizo mensagens da consultaja24h sobre aplicativo e servicos";
 }
 export function julieMessageText(message) {
   if (message?.type === "text") return message.text?.body;

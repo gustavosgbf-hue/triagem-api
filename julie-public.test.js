@@ -26,7 +26,7 @@ test("public services use approved-domain URL CTA and correct button routing",()
  const wa=publicJulieReply("julie_consulta",false,{whatsappEnabled:true});
  assert.equal(wa.interactive.action.buttons[2].reply.id,"julie_whatsapp");
  assert.equal(publicJulieReply("oi",false,{greeted:true}).reply,null);
- assert.match(publicJulieReply("Quero falar com o doutor").reply,/já realizou ou gostaria/);
+ assert.match(publicJulieReply("Quero falar com o doutor").reply,/já fez ou quer começar/);
  assert.equal(publicJulieReply("julie_whatsapp").kind,"whatsapp_not_ready");
  assert.doesNotMatch(publicJulieReply("julie_whatsapp").reply,/ger[ae]i pix|pix gerado/i);
 });
@@ -43,8 +43,10 @@ test("safety and existing support outrank renewal sales",()=>{
 });
 test("opt-in is explicit and never promoted in greetings",()=>{
  assert.equal(publicJulieReply("quero receber novidades").kind,"consent_prompt");
- assert.match(publicJulieReply("quero receber novidades").reply,/AUTORIZO MENSAGENS/);
- assert.doesNotMatch(publicJulieReply("oi").reply,/AUTORIZO/);
+ const c=publicJulieReply("quero receber novidades");
+ assert.equal(c.interactive.action.buttons[0].reply.id,"julie_optin");
+ assert.match(c.reply,/opcional/);
+ assert.doesNotMatch(JSON.stringify(publicJulieReply("oi")),/julie_optin|AUTORIZO/);
 });
 test("specialties recognize abbreviations and avoid imaginary appointments",()=>{
  assert.equal(specialistIntent("Tem cardio hoje?"),"cardiologia");
