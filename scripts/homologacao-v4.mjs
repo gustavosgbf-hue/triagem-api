@@ -422,7 +422,13 @@ async function main() {
   check(ev.d.aceites?.[0]?.hash === p0.hash && ev.d.aceites[0].nome_confirmado && ev.d.aceites[0].aceito_em && ev.d.aceites[0].user_agent && ev.d.aceites[0].condicoes?.chatCentavos === 11990, 'evidência: texto, hash, nome, data, navegador e valores', JSON.stringify(ev.d.aceites?.[0]).slice(0, 200));
   check((await call('PATCH', '/api/especialista/v4/perfil', { token: tA, body: { bio: 'Me chame em fulano@x.com' } })).status === 400, 'apresentação sem contatos');
   check((await call('PATCH', '/api/especialista/v4/perfil', { token: tA, body: { bio: 'Psiquiatra. Atendo adultos.' } })).status === 200, 'médico revisa a apresentação');
-  check((await call('POST', '/api/especialista/v4/onboarding/concluir', { token: tA })).status === 200, 'conclui o onboarding');
+  const avisosAdmin = () => emails.filter(e => e.subject === 'ConsultaJá24h | Credenciamento concluído');
+  check(avisosAdmin().length === 0, 'criar senha ou aceitar termos não dispara aviso de conclusão antecipado');
+  const conclusoes = await Promise.all(Array.from({ length: 8 }, () => call('POST', '/api/especialista/v4/onboarding/concluir', { token: tA })));
+  check(conclusoes.every(r => r.status === 200), 'conclui o onboarding, inclusive em chamadas simultâneas');
+  check(avisosAdmin().length === 1 && avisosAdmin()[0].to.length === 1 && avisosAdmin()[0].to[0] === 'gustavosgbf@gmail.com' && avisosAdmin()[0].html.includes('Dr. Augusto Teste'), 'aviso único de conclusão exclusivo ao admin');
+  await call('POST', '/api/especialista/v4/onboarding/concluir', { token: tA });
+  check(avisosAdmin().length === 1, 'repetir a conclusão não envia outro aviso');
   ob = await call('GET', '/api/especialista/v4/onboarding', { token: tA });
   const [ag0] = await q('SELECT disponibilidade,v4_imediato_ate FROM especialistas WHERE id=$1', [idA]);
   check(!ob.d.mostrar && ag0.v4_imediato_ate === null && ag0.disponibilidade.length === 1, 'nada abre sozinho: imediato desligado e agenda só com o que ele abriu', JSON.stringify(ag0));

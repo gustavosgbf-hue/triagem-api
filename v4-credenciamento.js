@@ -15,6 +15,7 @@ const digits = x => (typeof x === 'string' || typeof x === 'number') && /^\d{1,1
 const sha = s => createHash('sha256').update(s).digest('hex');
 const reais = c => 'R$ ' + (c / 100).toFixed(2).replace('.', ',');
 const fail = (status, error, code) => Object.assign(new Error(error), { status, code });
+const escaparHtml = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 export async function migrarCredenciamento(db) {
   await db.query(`ALTER TABLE especialistas ADD COLUMN IF NOT EXISTS v4_convite_enviado_em TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS v4_convite_envios INTEGER NOT NULL DEFAULT 0`);
@@ -56,7 +57,7 @@ export function termoComercial({ config, modalidades, especialidade }) {
   return { tipo: 'comercial', titulo: 'Condições comerciais', versao: MODELO_COMERCIAL + '-' + hash.slice(0, 10), conteudo, hash, condicoes };
 }
 
-export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspecialista, config, sendMail = async () => false, apiBaseUrl = 'https://triagem-api.onrender.com', medicoBloqueado = () => false, enviarFoto, upload, rlUpload = (_q, _s, n) => n(), videoPublico = () => false, imediatoPublico = () => false, now = Date.now }) {
+export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspecialista, config, sendMail = async () => false, adminEmail, apiBaseUrl = 'https://triagem-api.onrender.com', medicoBloqueado = () => false, enviarFoto, upload, rlUpload = (_q, _s, n) => n(), videoPublico = () => false, imediatoPublico = () => false, now = Date.now }) {
   let pronto;
   const ready = () => pronto ||= migrarCredenciamento(pool).catch(e => { pronto = null; throw e; });
   const adm = (req, res, next) => { res.set('Cache-Control', 'no-store'); if (req.query.senha !== undefined) return res.status(403).json({ ok: false, error: 'Acesso negado' }); return checkAdmin(req, res, next); };
@@ -286,8 +287,23 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
   app.post('/api/especialista/v4/onboarding/concluir', authEspecialista, wrap(async (req, res) => {
     const r = await meu(req.especialistaId);
     if ((await pendencias(r)).length) throw fail(409, 'Falta aceitar as condições.', 'aceite_pendente');
-    // Só marca o onboarding. Horários e imediato continuam como estão (fechados).
-    await pool.query("UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||jsonb_build_object('onboardingConcluidoEm',to_jsonb(NOW())) WHERE id=$1 AND NOT (COALESCE(v4_config,'{}'::jsonb) ? 'onboardingConcluidoEm')", [r.id]);
+    // A transição atômica evita avisos duplicados em chamadas simultâneas ou repetidas.
+    // Horários, visibilidade e atendimento imediato continuam como estão.
+    const { rowCount } = await pool.query("UPDATE especialistas SET v4_config=COALESCE(v4_config,'{}'::jsonb)||jsonb_build_object('onboardingConcluidoEm',to_jsonb(NOW())) WHERE id=$1 AND NOT (COALESCE(v4_config,'{}'::jsonb) ? 'onboardingConcluidoEm')", [r.id]);
+    if (rowCount === 1 && normalizarEmail(adminEmail)) {
+      const html = '<p><strong>' + escaparHtml(r.nome_exibicao || r.nome) + '</strong> concluiu o cadastro e aceitou as condições no painel.</p>'
+        + '<p>Especialidade: ' + escaparHtml(NOMES[r.especialidade] || r.especialidade) + '<br>CRM: ' + escaparHtml(r.crm) + '/' + escaparHtml(r.uf) + ' · RQE ' + escaparHtml(r.rqe) + '</p>'
+        + '<p>Confira o credenciamento antes de disponibilizar seu perfil aos pacientes.</p>'
+        + '<p><a href="https://painel.consultaja24h.com.br/">Abrir painel médico</a></p>';
+      const aviso = { to: normalizarEmail(adminEmail), subject: 'ConsultaJá24h | Credenciamento concluído', html, key: 'v4-onboarding-admin-' + r.id };
+      // Retry limitado com a mesma chave de idempotência do Resend. Uma falha de e-mail
+      // nunca invalida o acesso que o médico acabou de concluir.
+      let enviado = false;
+      for (let tenta = 0; tenta < 2 && !enviado; tenta++) {
+        try { enviado = await sendMail(aviso) === true; } catch {}
+      }
+      if (!enviado) console.warn('[V4-CRED] Falha no aviso de onboarding ao admin: especialista #' + r.id);
+    }
     res.json({ ok: true });
   }));
 
