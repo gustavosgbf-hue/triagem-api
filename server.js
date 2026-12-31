@@ -31,6 +31,7 @@ import { createJuliePublicReception, julieManualEchoes } from "./julie-public.js
 import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createJulieLembrete } from "./julie-lembrete.js";
 import { createGoogleOauthReconexao } from "./google-oauth-reconexao.js";
+import { registrarFunilEspecialistas } from "./funil-especialistas.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
 import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.js";
 import { renderJuliePixCard } from "./julie-pix-card.js";
@@ -2972,6 +2973,7 @@ function checkAdmin(req, res, next) {
   next();
 }
 googleOauthReconexao.registrar(app, checkAdmin);
+registrarFunilEspecialistas(app, pool, rateLimit, trackingTextBody);
 
 
 // Disparador administrativo de push do aplicativo. A autorização para push
