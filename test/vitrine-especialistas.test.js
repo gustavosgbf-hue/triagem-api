@@ -40,6 +40,19 @@ test('only supported, verified active credentialed profile gets live chat id; vi
  assert.equal(v.agendavel,false);assert(!v.id);assert(!v.prices.chat);assert.deepEqual(v.modalidades,[{id:'video',valor_centavos:29990}]);assert.deepEqual(v.horarios,[]);
  const no=montarVitrineEspecialistas([r],{config,canBook:false,slots}).at(-1);assert(no.agendavel===false&&!no.id&&!no.horarios.length);
 });
+test('Cirurgia Geral is absent until verified, visible and onboarded; never opens payment',()=>{
+ const r=medico({especialidade:'cirurgia-geral',nome_exibicao:'Dra. Fictícia Cirurgia',acesso_criado:true,v4_config:{onboardingConcluidoEm:new Date().toISOString()}});
+ const slots=new Map([[r.id,[new Date(Date.now()+86400000).toISOString()]]]);
+ const opts={config,canBook:true,slots};
+ for(const patch of [{visivel:false},{ativo:false},{v4_rqe_verificado_em:null},{acesso_criado:false},{v4_config:{}}]){
+  assert.equal(montarVitrineEspecialistas([{...r,...patch}],opts).length,5);
+ }
+ const p=montarVitrineEspecialistas([r],opts).at(-1);
+ assert.equal(p.key,'cirurgia-geral');assert.equal(p.area,'Cirurgia Geral');
+ assert.equal(p.specialty,'Cirurgia Geral');assert.equal(p.name,r.nome_exibicao);
+ assert(!p.agendavel&&!p.id&&!p.horarios.length);
+ assert.match(specialistReply([p],'all').reply,/Cirurgia Geral/);
+});
 test('catalog projection excludes internal fields, and Julie long menu remains within WhatsApp limit',()=>{
  const r=medico({email:'secret@example.invalid',cpf_medico:'11111111111',v4_config:{privateToken:'secret'},foto_url:'https://untrusted.invalid/a.png'});
  const p=montarVitrineEspecialistas([r],{config}).at(-1),json=JSON.stringify(p);

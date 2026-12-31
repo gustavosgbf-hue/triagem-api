@@ -7,8 +7,8 @@ import { gerarTokenReset, hashTokenReset, normalizarEmail } from './especialista
 import { htmlConviteEspecialista } from './v4-onboarding-especialista.js';
 
 const UFS = new Set('AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' '));
-const ESPECIALIDADES = ['psiquiatria', 'endocrinologia', 'ginecologia', 'ortopedia'];
-const NOMES = { psiquiatria: 'Psiquiatria', endocrinologia: 'Endocrinologia', ginecologia: 'Ginecologia', ortopedia: 'Ortopedia' };
+const ESPECIALIDADES = ['psiquiatria', 'endocrinologia', 'ginecologia', 'ortopedia', 'cirurgia-geral'];
+const NOMES = { psiquiatria: 'Psiquiatria', endocrinologia: 'Endocrinologia', ginecologia: 'Ginecologia', ortopedia: 'Ortopedia', 'cirurgia-geral': 'Cirurgia Geral' };
 const MODELO_COMERCIAL = 'cc-1';
 const REENVIO_MIN = 2;
 const digits = x => (typeof x === 'string' || typeof x === 'number') && /^\d{1,12}$/.test(String(x).trim()) ? String(x).trim().replace(/^0+(?=\d)/, '') : null;

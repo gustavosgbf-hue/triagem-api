@@ -28,7 +28,7 @@ export async function ensureV4OnboardingSchema(pool) {
 
 // Convite do especialista: o mesmo e-mail de boas-vindas que a equipe usa, com o link pessoal de criar a senha.
 const escHtml=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const ESPECIALIDADE_TXT={psiquiatria:'psiquiatria',endocrinologia:'endocrinologia',ginecologia:'ginecologia',pediatria:'pediatria',geriatria:'geriatria',dermatologia:'dermatologia'};
+const ESPECIALIDADE_TXT={psiquiatria:'psiquiatria',endocrinologia:'endocrinologia',ginecologia:'ginecologia',pediatria:'pediatria',geriatria:'geriatria',dermatologia:'dermatologia','cirurgia-geral':'cirurgia geral'};
 export function htmlConviteEspecialista({nomeExibicao,especialidade,link,pedidos=0,tratamento,contratoModo,validadeHoras=24}){
   // O tratamento vem do formulário (Dr./Dra.); sem ele, o nome de exibição decide; sem nenhum, texto neutro.
   const trat=tratamento==='dra'||tratamento==='dr'?tratamento:(/^dra\.?\s/i.test(String(nomeExibicao||''))?'dra':/^dr\.?\s/i.test(String(nomeExibicao||''))?'dr':'');
