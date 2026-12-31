@@ -33,6 +33,8 @@ test('desligado ou fora do horário não envia', async () => {
 test('envia uma vez por candidato reservado', async () => {
   const sent = [];
   const pool = { query: async (sql) => {
+    if (/to_regclass/.test(sql)) return { rows: [{ s: false, c: true }] };
+    if (/SELECT l\.phone_key/.test(sql)) { if (/julie_wa_sessions/.test(sql)) throw new Error('tabela inexistente usada'); } 
     if (/SELECT l\.phone_key/.test(sql)) return { rows: [{ phone_key: '559888887777', recipient: '559888887777', kind: 'consultation' }] };
     if (/SET sent_at=now\(\), status='claimed'/.test(sql)) return { rowCount: 1, rows: [{}] };
     return { rows: [], rowCount: 0 };

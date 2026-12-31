@@ -55,6 +55,9 @@ export function createJulieLembrete(pool, { enabled = false, send, now = () => n
     let sent = 0;
     try {
       await ensure();
+      // Tabelas de outros módulos podem ainda não existir (são criadas no primeiro uso).
+      const ex = await pool.query(`SELECT to_regclass('julie_wa_sessions') IS NOT NULL AS s, to_regclass('julie_marketing_consent') IS NOT NULL AS c`);
+      const temSessoes = !!ex.rows[0]?.s, temConsent = !!ex.rows[0]?.c;
       const { rows } = await pool.query(`
         SELECT l.phone_key, l.recipient, l.kind
           FROM julie_lembretes l
@@ -63,9 +66,9 @@ export function createJulieLembrete(pool, { enabled = false, send, now = () => n
            AND r.updated_at <= l.intent_at + interval '2 minutes'
            AND r.updated_at BETWEEN now() - interval '20 hours' AND now() - interval '2 hours'
            AND (l.sent_at IS NULL OR l.sent_at < now() - interval '7 days')
-           AND NOT EXISTS (SELECT 1 FROM julie_marketing_consent c WHERE c.phone_key = l.phone_key AND c.allowed = false)
-           AND NOT EXISTS (SELECT 1 FROM julie_wa_sessions s WHERE s.phone_key = l.phone_key
-                            AND s.updated_at > l.intent_at - interval '1 hour')
+           ${temConsent ? `AND NOT EXISTS (SELECT 1 FROM julie_marketing_consent c WHERE c.phone_key = l.phone_key AND c.allowed = false)` : ''}
+           ${temSessoes ? `AND NOT EXISTS (SELECT 1 FROM julie_wa_sessions s WHERE s.phone_key = l.phone_key
+                            AND s.updated_at > l.intent_at - interval '1 hour')` : ''}
            AND NOT EXISTS (SELECT 1 FROM fila_atendimentos f WHERE f.criado_em > l.intent_at - interval '1 hour'
                             AND length(regexp_replace(coalesce(f.tel,''),'\\D','','g')) >= 8
                             AND right(regexp_replace(coalesce(f.tel,''),'\\D','','g'), 8) = right(l.phone_key, 8))
@@ -86,7 +89,7 @@ export function createJulieLembrete(pool, { enabled = false, send, now = () => n
   }
   function start() {
     if (!enabled) return;
-    const t = setInterval(() => enviarPendentes().catch(e => console.warn('[JULIE_LEMBRETE] falhou', e?.name)), scanMs);
+    const t = setInterval(() => enviarPendentes().catch(e => console.warn('[JULIE_LEMBRETE] falhou', e?.code || e?.name, String(e?.message || '').slice(0, 120))), scanMs);
     t.unref?.();
   }
   return { registrar, enviarPendentes, start };
