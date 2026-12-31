@@ -135,6 +135,17 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
     checkAdmin(req,res,next);
   };
   registerAttributionReport(app,{pool,headerOnlyAdmin,noStore,ensureSchema,unavailable});
+  // Privacy withdrawal: remove only optional marketing linkage; never modify the
+  // medical request, its payment, the assigned doctor or the clinical record.
+  app.delete('/api/admin/especialistas/solicitacoes/:id/atribuicao',noStore,headerOnlyAdmin,async(req,res)=>{
+    if(!UUID.test(req.params.id))return invalid(res);
+    try {
+      await ensureSchema();
+      const r=await pool.query('UPDATE solicitacoes_especialistas SET ads_attribution=NULL WHERE id=$1 RETURNING id',[req.params.id]);
+      if(!r.rows.length)return res.status(404).json({ok:false,error:'Solicitação não encontrada.'});
+      return res.json({ok:true});
+    } catch {return unavailable(res);}
+  });
   app.get('/api/admin/especialistas/solicitacoes', noStore, headerOnlyAdmin, async (req,res) => {
     try {
       await ensureSchema();
