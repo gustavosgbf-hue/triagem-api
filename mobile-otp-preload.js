@@ -1,4 +1,5 @@
 import express from 'express';
+import { phoneProof } from "./renovacao-inteligente.js";
 import pg from 'pg';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
@@ -675,7 +676,10 @@ function installMobileOtpRoutes(app) {
 
       const secret = process.env.JWT_SECRET;
       if (!secret) throw new Error('JWT_SECRET não configurada');
-      const token = jwt.sign({ id: patient.id, tipo: 'paciente' }, secret, { expiresIn: '30d' });
+      const verifiedPhone = ['whatsapp','sms'].includes(challenge.canal) && normalizePhone(challenge.telefone)!==APP_REVIEW_PHONE;
+      const token = jwt.sign({ id: patient.id, tipo: 'paciente',
+        ...(verifiedPhone ? { telefone_verificado_hash: phoneProof(challenge.telefone,secret), telefone_verificado_em: Date.now() } : {})
+      }, secret, { expiresIn: '30d' });
       return res.json({ ok: true, token, paciente: patient });
     } catch (error) {
       console.error('[PACIENTE-OTP] verificar:', error);
