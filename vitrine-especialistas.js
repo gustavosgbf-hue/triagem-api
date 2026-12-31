@@ -12,7 +12,7 @@ const FIXOS=Object.freeze([
   ]);
 const AREA={
  endocrinologia:'Endocrinologia',psiquiatria:'Psiquiatria',ginecologia:'Ginecologia',ortopedia:'Ortopedia',
- cardiologia:'Cardiologia',pediatria:'Pediatria',dermatologia:'Dermatologia',gastroenterologia:'Gastroenterologia',
+ cardiologia:'Cardiologia',pediatria:'Pediatria',dermatologia:'Dermatologia',gastroenterologia:'Gastroenterologia','cirurgia-geral':'Cirurgia Geral',
  neurologia:'Neurologia',urologia:'Urologia',geriatria:'Geriatria',oftalmologia:'Oftalmologia',
  otorrinolaringologia:'Otorrinolaringologia','clinica-medica':'Clínica Médica',
  'medicina-de-familia-e-comunidade':'Medicina de Família e Comunidade','medicina-do-trabalho':'Medicina do Trabalho'
@@ -41,6 +41,8 @@ function seedProfile(p){
 function realProfile(r,{config,canBook,slots,emBreve}){
  const key=chaveVitrine(r.especialidade),crm=digits(r.crm),rqe=digits(r.rqe),state=uf(r.uf),name=clean(r.nome_exibicao,180);
  if(r.ativo!==true||r.visivel!==true||!r.v4_rqe_verificado_em||!crm||!rqe||!state||!name||!/^[a-z][a-z0-9-]{2,89}$/.test(key))return null;
+ // New specialty: never publish the profile during first access, even if the site flag is set prematurely.
+ if(key==='cirurgia-geral'&&(!r.acesso_criado||!r.v4_config?.onboardingConcluidoEm))return null;
  const label=area(key,r.especialidade),videoOnly=r.v4_config?.somenteVideoAgendado===true;
  // Do not promise a modality or time the payment/offer path cannot handle.
  const times=(slots.get(Number(r.id))||[]).filter(x=>Number.isFinite(Date.parse(x))&&Date.parse(x)>Date.now()).sort();
