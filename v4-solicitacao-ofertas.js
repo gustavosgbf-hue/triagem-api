@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
 import {removerOcupados} from './agenda-slots.js';
+import {validateRequest} from './especialista-solicitacoes.js';
 
 const HOUR=3600000, MIN=60000;
 export const MAX_OFERTAS_POR_SOLICITACAO=12;
@@ -86,7 +87,7 @@ ${chips?`<div style="margin-top:8px">${chips}</div>`:''}
 <tr><td style="padding:16px 6px;font-size:12px;color:#7a8a82;line-height:1.5">Você recebeu este e-mail porque pediu atendimento com especialista na ConsultaJá24h. Se não foi você, ignore esta mensagem.</td></tr>
 </table></td></tr></table></body></html>`;
 }
-export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret,reservarSlotAtomico,slots,ocupados,duracaoMin=60,conflito,config,preco,sendMail,gateway,confirmar,enabled=()=>false,now=Date.now,limiter,whatsapp=null}){
+export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAdmin,secret,reservarSlotAtomico,slots,ocupados,duracaoMin=60,conflito,config,preco,sendMail,gateway,confirmar,enabled=()=>false,reservaDireta=()=>false,now=Date.now,limiter,whatsapp=null}){
   const noStore=(req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');if(!enabled())return res.status(404).json({ok:false,error:'Fluxo ainda indisponível.'});next();};
   const limit=limiter||rateLimit({windowMs:MIN,max:30,standardHeaders:true,legacyHeaders:false});
   const admin=(req,res,next)=>req.query.senha!==undefined?res.sendStatus(403):checkAdmin(req,res,next);
@@ -242,6 +243,53 @@ export function registrarOfertasEspecialistas(app,{pool,authEspecialista,checkAd
     await pool.query("UPDATE agendamentos_especialistas SET v4_oferta_aviso_paciente='convite' WHERE id=$1",[a.id]).catch(()=>{});
     res.json({ok:true,estado:'reservada',horario:a.horario_agendado,expira_em:a.v4_oferta_expira_em,oferta_token:sign(a)});
   }));
+  // ── Agenda pública (landing /especialistas/) ───────────────────────
+  // Mesma oferta do convite: a paciente escolhe um horário real, a reserva é atômica, o preço fica congelado
+  // e o pagamento segue no checkout V4 existente. Desligado até ESPECIALISTAS_V4_RESERVA_DIRETA=1.
+  const gateDireta=(req,res,next)=>{if(!reservaDireta())return res.status(404).json({ok:false,error:'Agendamento direto ainda indisponível.'});next();};
+  async function agendaPublica(id){
+    if(!Number.isInteger(id)||id<1)throw fail(404,'Especialista indisponível.');
+    const m=await medico(pool,id);
+    if(m.visivel!==true)throw fail(404,'Especialista indisponível.');
+    const range=slots(m).filter(x=>+new Date(x)>now()+40*MIN&&+new Date(x)<now()+7*24*HOUR).slice(0,50).map(x=>new Date(x));
+    let livres=[];
+    if(range.length&&ocupados){const oc=await ocupados(m,range[0],range.at(-1));livres=removerOcupados(range,oc,duracaoMin);}
+    else for(const x of range)if(!await conflito(pool,'especialistas',m.id,x.toISOString()))livres.push(x);
+    return {m,valor_centavos:preco(config(m),'chat'),horarios:livres.map(x=>x.toISOString())};
+  }
+  app.get('/api/especialistas/v4/agenda/:id',noStore,gateDireta,limit,wrap(async(req,res)=>{
+    const a=await agendaPublica(Number(req.params.id));
+    res.json({ok:true,especialista_id:a.m.id,modalidade:'chat',valor_centavos:a.valor_centavos,metodos_disponiveis:['pix','cartao'].filter(x=>gateway.ready(x)),horarios:a.horarios});
+  }));
+  app.post('/api/especialistas/v4/agenda/reservar',noStore,gateDireta,limit,wrap(async(req,res)=>{
+    const b=req.body||{},id=Number(b.especialista_id),horario=new Date(b.horario);
+    if(!Number.isFinite(+horario)||+horario%MIN!==0||+horario<now()+40*MIN||+horario>now()+7*24*HOUR)throw fail(400,'Escolha um horário com pelo menos 40 minutos de antecedência.');
+    if(!['pix','cartao'].some(x=>gateway.ready(x)))throw fail(503,'Pagamento temporariamente indisponível.');
+    const a=await agendaPublica(id);
+    const data=validateRequest({especialidade:especialidadeOfertaV4(a.m.especialidade),modalidade:'chat',nome:b.nome,contato:b.contato,preferencia:'qualquer',consentimento:b.consentimento,request_id:b.request_id,especialista_id:a.m.id});
+    if(!data)throw fail(400,'Confira nome, contato e o consentimento.');
+    const existe=(await pool.query("SELECT 1 FROM solicitacoes_especialistas WHERE id=$1",[data.id])).rowCount>0;
+    if(!existe&&!a.horarios.some(x=>+new Date(x)===+horario))throw fail(409,'Este horário acabou de ser reservado. Escolha outro.');
+    const ins=existe?{rowCount:0}:await pool.query("INSERT INTO solicitacoes_especialistas (id,especialidade,modalidade,nome,contato,preferencia,consentimento,especialista_id) VALUES ($1,$2,'chat',$3,$4,'qualquer',true,$5) ON CONFLICT(id) DO NOTHING RETURNING id",[data.id,data.especialidade,data.nome,data.contato,data.especialista_id]);
+    if(!ins.rowCount){
+      // Repetição do mesmo envio (duplo clique, rede): só aceita se for a mesma pessoa e o mesmo profissional.
+      const ex=await pool.query("SELECT id FROM solicitacoes_especialistas WHERE id=$1 AND nome=$2 AND contato=$3 AND especialista_id=$4",[data.id,data.nome,data.contato,data.especialista_id]);
+      if(!ex.rowCount)throw fail(409,'Protocolo já utilizado.');
+      const {rows:at}=await pool.query("SELECT * FROM agendamentos_especialistas WHERE v4_solicitacao_id=$1 AND status NOT IN ('cancelado','cancelada') ORDER BY id DESC LIMIT 1",[data.id]);
+      const atual=at[0]&&(at[0].pagamento_status==='confirmado'||at[0].v4_oferta_meio||+new Date(at[0].v4_oferta_expira_em)>now())?at[0]:null;
+      if(atual){
+        if(atual.pagamento_status==='confirmado')return res.json({ok:true,estado:'confirmada'});
+        return res.json({ok:true,estado:'reservada',horario:atual.horario_agendado,expira_em:atual.v4_oferta_expira_em,oferta_token:sign(atual)});
+      }
+    }
+    const resv=await criarOferta(a.m,data.id,horario,{convite:true});
+    if(resv.conflito)throw fail(409,'Este horário acabou de ser reservado. Escolha outro.');
+    const r=resv.row;
+    sendMail({to:'gustavosgbf@gmail.com',subject:'ConsultaJá24h | Horário reservado pela página de especialistas',html:'<p>Uma paciente reservou '+safe(fmt(r.horario_agendado))+' (Brasília) pela página de especialistas. Aguardando pagamento.</p><p>Acompanhe no <a href="'+ADMIN+'">painel administrativo</a>.</p>',key:'agenda-admin-'+r.v4_oferta_nonce}).catch(()=>{});
+    await pool.query("UPDATE agendamentos_especialistas SET v4_oferta_aviso_paciente='landing' WHERE id=$1",[r.id]).catch(()=>{});
+    res.json({ok:true,estado:'reservada',horario:r.horario_agendado,expira_em:r.v4_oferta_expira_em,oferta_token:sign(r)});
+  }));
+
   // Admin: gera e envia convites individuais (sem CC). Telefone: devolve a mensagem para envio manual pelo WhatsApp.
   app.post('/api/admin/especialistas/v4/convites',noStore,admin,wrap(async(req,res)=>{
     const esp=Number(req.body?.especialista_id),ids=Array.isArray(req.body?.solicitacoes)?req.body.solicitacoes.filter(x=>uuid.test(x)).slice(0,20):[];
