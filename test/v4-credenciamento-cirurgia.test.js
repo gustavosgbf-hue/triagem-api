@@ -36,3 +36,31 @@ test('isolated credentials: validates CFM, creates hidden profile, sends one moc
  assert.equal((await post()).status,409);assert.equal(sent.length,1);
  }finally{if(server)await new Promise(r=>server.close(r));await pool.end()}
 });
+
+test('edit keeps working when the same doctor is also a generalist; new profile with a generalist e-mail is blocked', {skip:!conn},async()=>{
+ const pool=new pg.Pool({connectionString:conn});let server;const sent=[];
+ try{
+  await pool.query('DROP TABLE IF EXISTS medicos, especialistas CASCADE');
+  await pool.query(`CREATE TABLE medicos(id serial primary key,email text);
+ CREATE TABLE especialistas(id serial primary key,nome text,nome_exibicao text,email text,especialidade text,crm text,uf text,rqe text,bio text,foto_url text,valor_consulta numeric,ativo boolean,visivel boolean,v4_config jsonb,disponibilidade jsonb,senha_hash text,v4_rqe_verificado_em timestamptz,v4_convite_criado_em timestamptz,precisa_trocar_senha boolean,senha_reset_hash text,senha_reset_expira_em timestamptz,senha_reset_solicitado_em timestamptz,senha_reset_tentativas integer);`);
+ const app=express();app.use(express.json());
+ registrarCredenciamentoV4(app,{pool,config,checkAdmin:(q,r,n)=>q.get('x-test-admin')==='ok'?n():r.sendStatus(403),authEspecialista:(_q,r)=>r.sendStatus(403),sendMail:async msg=>{sent.push(msg);return true}});
+ server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s))});
+ const path='http://127.0.0.1:'+server.address().port+'/api/admin/especialistas/v4/credenciamento';
+ const b={nome:'Médica Fictícia Cirurgia',tratamento:'dra',email:'cirurgia@example.invalid',especialidade:'cirurgia-geral',crm:'12345',uf:'MG',rqe:'67890',confirmado_cfm:true,contrato_modo:'externo',contrato_assinado_em:'2026-12-30T19:36:35Z',modalidades:['chat','video'],concluir:true};
+ const post=(patch={})=>fetch(path,{method:'POST',headers:{'content-type':'application/json','x-test-admin':'ok'},body:JSON.stringify({...b,...patch})});
+ const criado=await (await post()).json();const id=criado.especialista.id;
+ // Depois o mesmo médico passa a atender também como generalista, com o mesmo e-mail.
+ await pool.query('INSERT INTO medicos(email) VALUES ($1)',[b.email]);
+ const edit=await post({id,bio:'Texto revisado.'});
+ assert.equal(edit.status,200);
+ assert.equal((await pool.query('SELECT bio FROM especialistas WHERE id=$1',[id])).rows[0].bio,'Texto revisado.');
+ // Trocar para o e-mail de outro generalista continua bloqueado.
+ await pool.query('INSERT INTO medicos(email) VALUES ($1)',['outro@example.invalid']);
+ const troca=await post({id,email:'outro@example.invalid'});
+ assert.equal(troca.status,409);assert.match((await troca.json()).error,/generalista/);
+ // Cadastro novo com e-mail de generalista continua bloqueado.
+ const novo=await post({email:'outro@example.invalid',crm:'99999'});
+ assert.equal(novo.status,409);
+ }finally{if(server)await new Promise(r=>server.close(r));await pool.query('DROP TABLE IF EXISTS medicos, especialistas CASCADE').catch(()=>{});await pool.end()}
+});
