@@ -32,6 +32,7 @@ import { createJulieWhatsappCheckout } from "./julie-whatsapp-checkout.js";
 import { createJulieLembrete } from "./julie-lembrete.js";
 import { createGoogleOauthReconexao } from "./google-oauth-reconexao.js";
 import { registrarFunilEspecialistas } from "./funil-especialistas.js";
+import { aplicarCorrecoesCadastro } from "./correcoes-cadastro.js";
 import { createQuizPilot } from "./julie-quiz-pilot.js";
 import { makeOwnerGateways, makeOwnerPaymentPilot } from "./julie-owner-payment.js";
 import { renderJuliePixCard } from "./julie-pix-card.js";
@@ -14892,6 +14893,7 @@ const PORT = process.env.PORT || 10000;
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log("Servidor rodando na porta", PORT);
+  setTimeout(() => { aplicarCorrecoesCadastro(pool).catch(() => {}); }, 4000);
   if (envBool("GOOGLE_ADS_CAMPAIGN_AUDIT_ON_START", false)) {
     setTimeout(async () => {
       try {
