@@ -152,7 +152,10 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
       // Nunca duplica: mesmo e-mail ou mesmo CRM/UF é o mesmo médico.
       const dup = (await db.query("SELECT id FROM especialistas WHERE (lower(trim(email))=$1 OR (regexp_replace(crm,'^0+','')=$2 AND upper(trim(uf))=$3)) AND ($4::int IS NULL OR id<>$4)", [email, crm, uf, id])).rows;
       if (dup.length) throw fail(409, 'Já existe um cadastro com este e-mail ou CRM (#' + dup[0].id + '). Abra o cadastro existente em vez de criar outro.', 'duplicado');
-      const geral = (await db.query("SELECT id FROM medicos WHERE lower(trim(email))=$1", [email])).rows[0];
+      // Bloqueia criar (ou trocar o e-mail para) o e-mail de um generalista. Editar o cadastro que já existe com o
+      // mesmo e-mail continua permitido: o mesmo médico pode atender como generalista e como especialista.
+      const emailAtual = id ? normalizarEmail((await db.query('SELECT email FROM especialistas WHERE id=$1', [id])).rows[0]?.email) : null;
+      const geral = emailAtual === email ? null : (await db.query("SELECT id FROM medicos WHERE lower(trim(email))=$1", [email])).rows[0];
       if (geral) throw fail(409, 'Este e-mail já é de um médico generalista (#' + geral.id + '). Use a vinculação existente.', 'generalista');
       const extra = { tratamento, modalidades: mods, credenciamento: true, ...(contratoModo ? { contratoModo } : {}), ...(contratoModo === 'externo' ? { contratoConfirmadoEm: b.contrato_assinado_em || new Date(now()).toISOString() } : {}) };
       if (preco) { const { configurarModalidades } = await import('./v4-modalidades.js'); Object.assign(extra, configurarModalidades({ chatCentavos: preco.chatCentavos, videoCentavos: preco.videoCentavos, chatImediatoCentavos: preco.chatImediatoCentavos, videoImediatoCentavos: preco.videoImediatoCentavos, repassePercentual: preco.repassePercentual }), { precoProprio: true }); }
