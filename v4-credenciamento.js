@@ -44,7 +44,7 @@ export function termoComercial({ config, modalidades, especialidade }) {
     '1. Valores por modalidade',
     ...valores,
     '',
-    `2. Honorários: ${config.repassePercentual}% do valor efetivamente pago pelo paciente em cada consulta, repassados quinzenalmente.`,
+    `2. Honorários: ${config.repassePercentual}% do valor efetivamente pago pelo paciente em cada consulta, repassados quinzenalmente. As taxas de processamento dos pagamentos são de responsabilidade da contratante, conforme o contrato original.`,
     temVideo ? '3. Mudança de chat para vídeo: com o seu aceite, o paciente paga a diferença entre as modalidades do mesmo tipo (agendado ou imediato) e os honorários passam a ser calculados sobre o novo total.' : '3. Vídeo: quando a modalidade for habilitada para você, os valores de vídeo serão apresentados para novo aceite antes de valerem.',
     '4. Pagamento: o paciente paga antes da consulta. A consulta só é confirmada após a confirmação do pagamento. Ofertas de horário não pagas no prazo expiram e o horário volta para a agenda.',
     '5. Atendimento imediato: é opcional. Você liga e desliga quando quiser; ligar ou desligar não altera seus horários agendados.',
@@ -73,7 +73,12 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
       if (!c) out.push({ tipo: 'contrato', indisponivel: true, titulo: 'Contrato de prestação de serviços' });
       else if (!(await db.query('SELECT 1 FROM v4_aceites WHERE especialista_id=$1 AND tipo=$2 AND hash=$3', [r.id, 'contrato', c.hash])).rowCount) out.push({ tipo: 'contrato', titulo: c.titulo, versao: c.versao, conteudo: c.texto, hash: c.hash });
     }
-    if (!(await db.query('SELECT 1 FROM v4_aceites WHERE especialista_id=$1 AND tipo=$2 AND hash=$3', [r.id, 'comercial', com.hash])).rowCount) out.push({ tipo: 'comercial', titulo: com.titulo, versao: com.versao, conteudo: com.conteudo, hash: com.hash, condicoes: com.condicoes });
+    // Vale o aceite do mesmo texto, ou de condições com os mesmos valores e modalidades.
+    // Ajuste só de redação não obriga novo aceite; mudança de valor, repasse ou modalidade obriga.
+    const ult = (await db.query("SELECT hash,condicoes FROM v4_aceites WHERE especialista_id=$1 AND tipo='comercial' ORDER BY aceito_em DESC LIMIT 1", [r.id])).rows[0];
+    const chaves = ['especialidade', 'chatCentavos', 'videoCentavos', 'chatImediatoCentavos', 'videoImediatoCentavos', 'repassePercentual'];
+    const mesmosValores = ult?.condicoes && chaves.every(k => ult.condicoes[k] === com.condicoes[k]) && JSON.stringify([...(ult.condicoes.modalidades || [])].sort()) === JSON.stringify([...com.condicoes.modalidades].sort());
+    if (ult?.hash !== com.hash && !mesmosValores) out.push({ tipo: 'comercial', titulo: com.titulo, versao: com.versao, conteudo: com.conteudo, hash: com.hash, condicoes: com.condicoes });
     return out;
   }
   const statusDe = r => {
@@ -88,11 +93,12 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
     if (!digits(r.crm) || !UFS.has(r.uf)) f.push('CRM/UF'); if (!digits(r.rqe)) f.push('RQE');
     if (!r.verificado_em) f.push('conferência no CFM'); if (!ESPECIALIDADES.includes(r.especialidade)) f.push('especialidade');
     const cfg = cfgDe(r); if (!['externo', 'eletronico'].includes(cfg.contratoModo)) f.push('forma do contrato');
+    else if (cfg.contratoModo === 'externo' && !cfg.contratoAssinadoEm) f.push('data de assinatura do contrato');
     return f;
   };
   const visao = async r => ({
     id: r.id, nome: r.nome, nome_exibicao: r.nome_exibicao, tratamento: cfgDe(r).tratamento || null, email: r.email, especialidade: r.especialidade, crm: r.crm, uf: r.uf, rqe: r.rqe,
-    bio: r.bio || '', foto_url: r.foto_url || null, modalidades: modalidadesMedico(r), contrato_modo: cfgDe(r).contratoModo || null, preco_proprio: cfgDe(r).precoProprio === true,
+    bio: r.bio || '', foto_url: r.foto_url || null, modalidades: modalidadesMedico(r), contrato_modo: cfgDe(r).contratoModo || null, contrato_assinado_em: cfgDe(r).contratoAssinadoEm || null, preco_proprio: cfgDe(r).precoProprio === true,
     precos: config(r), status: statusDe(r), faltando: faltando(r), convite: { enviado_em: r.v4_convite_enviado_em, envios: r.v4_convite_envios || 0, expira_em: r.senha_reset_expira_em },
     tem_acesso: r.tem_acesso, visivel: r.visivel, onboarding_concluido_em: cfgDe(r).onboardingConcluidoEm || null,
     aceites_pendentes: r.tem_acesso || r.v4_convite_enviado_em ? (await pendencias(r)).map(p => p.tipo) : [],
@@ -122,7 +128,9 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
       await db.query('COMMIT');
     } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; } finally { db.release(); }
     const link = apiBaseUrl.replace(/\/$/, '') + '/especialista/redefinir-senha#token=' + token;
-    let pedidos = 0; try { pedidos = Number((await pool.query("SELECT count(*)::int n FROM solicitacoes_especialistas WHERE especialidade=$1 AND status<>'encerrada'", [r.especialidade])).rows[0]?.n) || 0; } catch {}
+    // Só pedidos que este médico veria agora no Atendimento: mesma especialidade, sem outro médico escolhido, chat agendado, sem oferta ativa nem consulta paga.
+    let pedidos = 0; try { pedidos = Number((await pool.query(`SELECT count(*)::int n FROM solicitacoes_especialistas s WHERE s.especialidade=$1 AND (s.especialista_id IS NULL OR s.especialista_id=$2) AND s.modalidade='chat' AND s.status<>'encerrada'
+      AND NOT COALESCE((to_jsonb(s)->>'imediato')::boolean,false) AND NOT EXISTS (SELECT 1 FROM agendamentos_especialistas a WHERE a.v4_solicitacao_id=s.id AND a.status NOT IN ('cancelado','cancelada') AND (a.v4_oferta_expira_em>NOW() OR a.v4_oferta_meio IS NOT NULL OR a.pagamento_status='confirmado'))`, [r.especialidade, r.id])).rows[0]?.n) || 0; } catch {}
     const html = htmlConviteEspecialista({ nomeExibicao: r.nome_exibicao, especialidade: r.especialidade, link, pedidos, tratamento: cfgDe(r).tratamento, contratoModo: cfgDe(r).contratoModo, validadeHoras: 72 });
     const enviado = await sendMail({ to: r.email, subject: 'Boas-vindas à ConsultaJá24h | Crie seu acesso profissional', html, key: 'v4-convite-' + r.id + '-' + hashTokenReset(token).slice(0, 16) }).then(x => x === true).catch(() => false);
     if (!enviado) await pool.query('UPDATE especialistas SET v4_convite_enviado_em=NULL WHERE id=$1', [id]).catch(() => {});
@@ -139,6 +147,9 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
     const bio = String(b.bio || '').trim().slice(0, 1200);
     const mods = Array.isArray(b.modalidades) ? [...new Set(b.modalidades.filter(x => x === 'chat' || x === 'video'))] : ['chat'];
     const contratoModo = ['externo', 'eletronico'].includes(b.contrato_modo) ? b.contrato_modo : null;
+    // Data real da assinatura do contrato físico/externo (AAAA-MM-DD). Nunca presumida.
+    const dataContrato = typeof b.contrato_assinado_em === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.contrato_assinado_em) ? b.contrato_assinado_em : null;
+    if (dataContrato && (Number.isNaN(Date.parse(dataContrato + 'T12:00:00-03:00')) || Date.parse(dataContrato + 'T12:00:00-03:00') > now() || dataContrato < '2020-01-01')) throw fail(400, 'Data de assinatura do contrato inválida.');
     if (nome.length < 3 || nome.length > 180 || !email || !crm || !UFS.has(uf) || !ESPECIALIDADES.includes(esp) || !mods.includes('chat')) throw fail(400, 'Confira nome, e-mail, CRM/UF e especialidade. Chat é obrigatório.');
     if (b.rqe && !rqe) throw fail(400, 'RQE inválido.');
     if (medicoBloqueado({ nome, email })) throw fail(409, 'Cadastro bloqueado.');
@@ -157,7 +168,8 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
       const emailAtual = id ? normalizarEmail((await db.query('SELECT email FROM especialistas WHERE id=$1', [id])).rows[0]?.email) : null;
       const geral = emailAtual === email ? null : (await db.query("SELECT id FROM medicos WHERE lower(trim(email))=$1", [email])).rows[0];
       if (geral) throw fail(409, 'Este e-mail já é de um médico generalista (#' + geral.id + '). Use a vinculação existente.', 'generalista');
-      const extra = { tratamento, modalidades: mods, credenciamento: true, ...(contratoModo ? { contratoModo } : {}), ...(contratoModo === 'externo' ? { contratoConfirmadoEm: b.contrato_assinado_em || new Date(now()).toISOString() } : {}) };
+      const extra = { tratamento, modalidades: mods, credenciamento: true, ...(contratoModo ? { contratoModo } : {}), ...(contratoModo === 'externo' && dataContrato ? { contratoAssinadoEm: dataContrato } : {}) };
+      const remover = contratoModo === 'externo' && !dataContrato ? ['contratoAssinadoEm', 'contratoConfirmadoEm'] : contratoModo === 'eletronico' ? ['contratoAssinadoEm', 'contratoConfirmadoEm'] : [];
       if (preco) { const { configurarModalidades } = await import('./v4-modalidades.js'); Object.assign(extra, configurarModalidades({ chatCentavos: preco.chatCentavos, videoCentavos: preco.videoCentavos, chatImediatoCentavos: preco.chatImediatoCentavos, videoImediatoCentavos: preco.videoImediatoCentavos, repassePercentual: preco.repassePercentual }), { precoProprio: true }); }
       else if (b.preco_proprio === false) extra.precoProprio = false;
       const verificado = b.confirmado_cfm === true;
@@ -167,8 +179,8 @@ export function registrarCredenciamentoV4(app, { pool, checkAdmin, authEspeciali
         // Depois do acesso criado, e-mail e documentos não mudam por aqui (evita trocar a identidade de quem já entrou).
         if (cur.tem_acesso && (normalizarEmail(cur.email) !== email || digits(cur.crm) !== crm || cur.uf !== uf || (cur.rqe && digits(cur.rqe) !== rqe) || cur.especialidade !== esp)) throw fail(409, 'Este médico já tem acesso. E-mail, CRM, RQE e especialidade só mudam com conferência manual.', 'identidade');
         row = (await db.query(`UPDATE especialistas SET nome=$2,nome_exibicao=$3,email=$4,crm=$5,uf=$6,rqe=$7,especialidade=$8,bio=$9,
-          v4_config=COALESCE(v4_config,'{}'::jsonb)||$10::jsonb${verificado ? ",v4_rqe_verificado_em=COALESCE(v4_rqe_verificado_em,NOW())" : ''} WHERE id=$1 RETURNING ${COLS}`,
-          [id, nome, nomeExib, email, crm, uf, rqe, esp, bio, JSON.stringify(extra)])).rows[0];
+          v4_config=(COALESCE(v4_config,'{}'::jsonb)-$11::text[])||$10::jsonb${verificado ? ",v4_rqe_verificado_em=COALESCE(v4_rqe_verificado_em,NOW())" : ''} WHERE id=$1 RETURNING ${COLS}`,
+          [id, nome, nomeExib, email, crm, uf, rqe, esp, bio, JSON.stringify(extra), remover])).rows[0];
       } else {
         row = (await db.query(`INSERT INTO especialistas (nome,nome_exibicao,email,crm,uf,rqe,especialidade,bio,valor_consulta,ativo,visivel,disponibilidade,v4_config,v4_rqe_verificado_em,precisa_trocar_senha)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,119.90,true,false,'[]'::jsonb,$9::jsonb,$10,false) RETURNING ${COLS}`,
