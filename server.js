@@ -589,6 +589,7 @@ const APP_TELEMETRY_EVENTS = new Set([
   // Fluxo do visitante (entrada do app sem login)
   "ios_guest_home_view",
   "ios_guest_complaint_submitted",
+  "ios_guest_complaint_empty_tap",
   "ios_guest_phone_submitted",
   "ios_guest_identity_submitted",
   "ios_guest_paid",
