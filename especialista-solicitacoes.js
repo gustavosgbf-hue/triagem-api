@@ -1,11 +1,12 @@
 import rateLimit from 'express-rate-limit';
+import {validateAttribution,registerAttributionReport} from './especialista-attribution.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SPECIALTIES = new Set(['endocrinologia', 'psiquiatria', 'ginecologia', 'ortopedia']);
 const MODALITIES = new Set(['chat', 'video']);
 const PREFERENCES = new Set(['manha', 'tarde', 'noite', 'qualquer']);
 const STATUSES = new Set(['pendente', 'em_contato', 'encerrada']);
-const FIELDS = ['especialidade', 'modalidade', 'nome', 'contato', 'preferencia', 'consentimento', 'request_id', 'especialista_id'];
+const FIELDS = ['especialidade', 'modalidade', 'nome', 'contato', 'preferencia', 'consentimento', 'request_id', 'especialista_id', 'ads_attribution'];
 const COLUMNS = 'id,especialista_id,especialidade,modalidade,nome,contato,preferencia,status,created_at,updated_at,notificacao_status';
 
 export function validateRequest(body, {dynamic=false}={}) {
@@ -16,6 +17,8 @@ export function validateRequest(body, {dynamic=false}={}) {
       typeof body.request_id !== 'string' || !UUID.test(body.request_id) ||
       typeof body.nome !== 'string' || typeof body.contato !== 'string') return null;
   if (body.especialista_id!==undefined && (!Number.isSafeInteger(body.especialista_id)||body.especialista_id<1||body.especialista_id>2147483647)) return null;
+  const attribution=body.ads_attribution===undefined?null:validateAttribution(body.ads_attribution);
+  if(body.ads_attribution!==undefined&&!attribution)return null;
   const nome = body.nome.trim().replace(/ +/g, ' ');
   if (nome.length < 2 || nome.length > 120 || /[\x00-\x1f\x7f<>]/.test(nome) ||
       !/^[\p{L}\p{M} .'-]+$/u.test(nome) || !/\p{L}/u.test(nome)) return null;
@@ -30,7 +33,7 @@ export function validateRequest(body, {dynamic=false}={}) {
     if (!/^[1-9][0-9][2-9][0-9]{7,8}$/.test(digits)) return null;
     contato = '+55' + digits;
   } else return null;
-  return {id: body.request_id.toLowerCase(), especialista_id:body.especialista_id??null, especialidade:body.especialidade, modalidade:body.modalidade, nome, contato, preferencia:body.preferencia};
+  return {id: body.request_id.toLowerCase(), especialista_id:body.especialista_id??null, especialidade:body.especialidade, modalidade:body.modalidade, nome, contato, preferencia:body.preferencia, ...(attribution?{attribution}:{})};
 }
 
 export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchImpl = globalThis.fetch, env = process.env, limiter, onNew, validarDestino=async()=>false,validarEspecialidade} = {}) {
@@ -69,6 +72,7 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
         END IF;
       END $migration$;
       ALTER TABLE solicitacoes_especialistas ADD COLUMN IF NOT EXISTS especialista_id INTEGER;
+      ALTER TABLE solicitacoes_especialistas ADD COLUMN IF NOT EXISTS ads_attribution JSONB;
       CREATE INDEX IF NOT EXISTS idx_solicitacoes_especialista_destino ON solicitacoes_especialistas(especialidade,especialista_id,created_at) WHERE status<>'encerrada';
     `).catch(err => { schemaPromise = null; throw err; });
     return schemaPromise;
@@ -107,10 +111,12 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
       await ensureSchema();
       if(!SPECIALTIES.has(data.especialidade)&&!await validarEspecialidade(data.especialidade,data.modalidade))return invalid(res);
       const vals = [data.id,data.especialidade,data.modalidade,data.nome,data.contato,data.preferencia,data.especialista_id];
+      const campaigns=String(env.ESPECIALISTAS_ATTRIBUTION_CAMPAIGN_IDS||'').split(',').map(x=>x.trim());
+      const attribution=env.ESPECIALISTAS_ATTRIBUTION_ENABLED==='true'&&data.attribution&&campaigns.includes(data.attribution.campaign_id)?JSON.stringify(data.attribution):null;
       if(data.especialista_id!==null&&!await validarDestino(data))return res.status(409).json({ok:false,code:'ESPECIALISTA_INDISPONIVEL',error:'Este especialista não está disponível para novas solicitações.'});
       const result = await pool.query(`INSERT INTO solicitacoes_especialistas
-        (id,especialidade,modalidade,nome,contato,preferencia,consentimento,especialista_id)
-        VALUES ($1,$2,$3,$4,$5,$6,true,$7) ON CONFLICT(id) DO NOTHING RETURNING id`, vals);
+        (id,especialidade,modalidade,nome,contato,preferencia,consentimento,especialista_id,ads_attribution)
+        VALUES ($1,$2,$3,$4,$5,$6,true,$7,$8::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`, [...vals,attribution]);
       if (!result.rows.length) {
         const existing = await pool.query(`SELECT id FROM solicitacoes_especialistas
           WHERE id=$1 AND especialidade=$2 AND modalidade=$3 AND nome=$4 AND contato=$5 AND preferencia=$6 AND especialista_id IS NOT DISTINCT FROM $7::integer`, vals);
@@ -128,6 +134,18 @@ export function registerSolicitacoesEspecialistas(app, {pool, checkAdmin, fetchI
     if (req.query.senha !== undefined) return res.status(403).json({ok:false,error:'Acesso negado'});
     checkAdmin(req,res,next);
   };
+  registerAttributionReport(app,{pool,headerOnlyAdmin,noStore,ensureSchema,unavailable});
+  // Privacy withdrawal: remove only optional marketing linkage; never modify the
+  // medical request, its payment, the assigned doctor or the clinical record.
+  app.delete('/api/admin/especialistas/solicitacoes/:id/atribuicao',noStore,headerOnlyAdmin,async(req,res)=>{
+    if(!UUID.test(req.params.id))return invalid(res);
+    try {
+      await ensureSchema();
+      const r=await pool.query('UPDATE solicitacoes_especialistas SET ads_attribution=NULL WHERE id=$1 RETURNING id',[req.params.id]);
+      if(!r.rows.length)return res.status(404).json({ok:false,error:'Solicitação não encontrada.'});
+      return res.json({ok:true});
+    } catch {return unavailable(res);}
+  });
   app.get('/api/admin/especialistas/solicitacoes', noStore, headerOnlyAdmin, async (req,res) => {
     try {
       await ensureSchema();

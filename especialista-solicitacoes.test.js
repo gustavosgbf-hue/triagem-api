@@ -12,28 +12,29 @@ test('strict validation; no free clinical data',()=>{
   assert.equal(validateRequest({...body,contato:'(98) 99999-1234'}).contato, '+5598999991234');
   for (const invalid of [{nome:'<script>'},{nome:'\n'},{contato:'invalid'},{consentimento:false},{preferencia:'segunda'},{modalidade:'presencial'},{request_id:'bad'},{sintoma:'bad'}]) assert.equal(validateRequest({...body,...invalid}),null);
 });
-async function fixture({failure=false,dbFailure=false}={}) {
+async function fixture({failure=false,dbFailure=false,attributionEnabled=false}={}) {
   const rows=new Map(), sent=[];
   const pool={async query(sql,args) {
     if(dbFailure) throw Error('db unavailable');
     if(sql.startsWith('CREATE')||sql.includes('CREATE TABLE')) return {rows:[]};
     if(sql.includes('INSERT INTO')) {
       if(rows.has(args[0])) return {rows:[]};
-      const [id,especialidade,modalidade,nome,contato,preferencia,especialista_id]=args;
-      const row={id,especialidade,modalidade,nome,contato,preferencia,especialista_id,status:'pendente',notificacao_status:'pendente'};
+      const [id,especialidade,modalidade,nome,contato,preferencia,especialista_id,attribution]=args;
+      const row={id,especialidade,modalidade,nome,contato,preferencia,especialista_id,attribution,status:'pendente',notificacao_status:'pendente'};
       rows.set(id,row); return {rows:[{id}]};
     }
     if(sql.includes('SELECT id FROM')) {
       const [id,...values]=args; const r=rows.get(id);
       return {rows:r && values.every((v,i)=>v===r[['especialidade','modalidade','nome','contato','preferencia','especialista_id'][i]])?[{id}]:[]};
     }
+    if(sql.includes('SET ads_attribution=NULL')) {const r=rows.get(args[0]);if(!r)return {rows:[]};r.attribution=null;return {rows:[{id:r.id}]};}
     if(sql.includes('SET notificacao_status')) { rows.get(args[0]).notificacao_status=args[1]; return {rows:[]}; }
     if(sql.includes('WHERE status <>')) return {rows:[...rows.values()].filter(r=>r.status!=='encerrada')};
     if(sql.includes('SET status=')) {const r=rows.get(args[0]); if(!r) return {rows:[]}; r.status=args[1]; return {rows:[r]};}
     throw Error('unexpected SQL');
   }};
   const app=express(); app.use(express.json());
-  registerSolicitacoesEspecialistas(app,{pool,validarDestino:async d=>d.especialista_id===7&&d.especialidade==='psiquiatria'&&d.modalidade==='chat',checkAdmin:(req,res,next)=>req.get('x-admin-password')==='test'?next():res.sendStatus(403),env:{RESEND_API_KEY:'mock'},fetchImpl:async (url,opt)=>{
+  registerSolicitacoesEspecialistas(app,{pool,validarDestino:async d=>d.especialista_id===7&&d.especialidade==='psiquiatria'&&d.modalidade==='chat',checkAdmin:(req,res,next)=>req.get('x-admin-password')==='test'?next():res.sendStatus(403),env:{RESEND_API_KEY:'mock',ESPECIALISTAS_ATTRIBUTION_ENABLED:String(attributionEnabled),ESPECIALISTAS_ATTRIBUTION_CAMPAIGN_IDS:'123'},fetchImpl:async (url,opt)=>{
     sent.push(JSON.parse(opt.body)); return {ok:!failure,json:async()=>({id:'email-test'})};
   }});
   const server=app.listen(0,'127.0.0.1');
@@ -104,4 +105,39 @@ test('orthopaedics uses the existing no-payment interest flow',async()=>{
   assert.equal(f.sent.length,1);assert.ok(!JSON.stringify(f.sent[0]).includes('ortopedia'));
   assert.equal((await f.post({...body,especialidade:'ortopedia'})).status,200);assert.equal(f.sent.length,1);
  }finally{f.close()}
+});
+
+test('optional internal attribution respects consent and never changes the first accepted request',async()=>{
+ const f=await fixture({attributionEnabled:true});try{
+  const attribution={source:'google_ads',campaign_id:'123',ad_group_id:'456',keyword_id:'kwd-789',consent:true};
+  assert.equal((await f.post({...body,ads_attribution:{...attribution,consent:false}})).status,400);
+  assert.equal((await f.post({...body,ads_attribution:{...attribution,gclid:'forbidden'}})).status,400);
+  assert.equal((await f.post({...body,ads_attribution:attribution})).status,200);
+  assert.deepEqual(JSON.parse(f.rows.get(id).attribution),attribution);
+  assert.equal((await f.post({...body,ads_attribution:{...attribution,campaign_id:'999'}})).status,200);
+  assert.equal(JSON.parse(f.rows.get(id).attribution).campaign_id,'123');
+  assert.equal(f.sent.length,1);
+  assert.ok(!JSON.stringify(f.sent[0]).includes('kwd-789'));
+  assert.equal((await f.req('/api/admin/especialistas/atribuicao?campaign_id=123&start=2026-12-01&end=2026-12-31')).status,403);
+  const del='/api/admin/especialistas/solicitacoes/'+id+'/atribuicao';
+  assert.equal((await f.req(del,{method:'DELETE'})).status,403);
+  assert.equal((await f.req(del,{method:'DELETE',headers:{'x-admin-password':'test'}})).status,200);
+  assert.equal(f.rows.get(id).attribution,null);
+  assert.equal(f.rows.get(id).status,'pendente');
+  assert.equal((await f.post({...body,ads_attribution:attribution})).status,200);
+  assert.equal(f.rows.get(id).attribution,null);
+ }finally{f.close();}
+});
+test('disabled collection discards consented metadata without breaking purchase request',async()=>{
+ const f=await fixture();try{
+  assert.equal((await f.post({...body,ads_attribution:{source:'google_ads',campaign_id:'123',ad_group_id:'456',keyword_id:'kwd-789',consent:true}})).status,200);
+  assert.equal(f.rows.get(id).attribution,null);
+ }finally{f.close();}
+});
+
+test('unapproved campaign is ignored even when measurement is enabled',async()=>{
+ const f=await fixture({attributionEnabled:true});try{
+  assert.equal((await f.post({...body,ads_attribution:{source:'google_ads',campaign_id:'999',ad_group_id:'456',keyword_id:'kwd-789',consent:true}})).status,200);
+  assert.equal(f.rows.get(id).attribution,null);
+ }finally{f.close();}
 });
